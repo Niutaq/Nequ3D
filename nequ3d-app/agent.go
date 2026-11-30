@@ -85,6 +85,7 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 	telemetry := strings.TrimSpace(req.Telemetry)
 	var locateResult string
 	var manifestSummary any
+	var boqReport *RenovationBoQReport
 	var advice string
 
 	for _, tool := range tools {
@@ -111,6 +112,20 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 				manifestSummary = summary
 				emit(agentStep{Tool: tool, Status: "ok", Detail: "manifest loaded", Payload: summary})
 			}
+		case "estimate_boq":
+			emit(agentStep{Tool: tool, Status: "running", Detail: "BoQ & P1-P3"})
+			rep := computeRenovationBoQ(BoQRequest{
+				AssetName: filepath.Base(req.AssetPath),
+				Language:  req.Language,
+				Telemetry: json.RawMessage(preferRawJSON(telemetry)),
+			})
+			boqReport = &rep
+			emit(agentStep{
+				Tool:    tool,
+				Status:  "ok",
+				Detail:  fmt.Sprintf("P1:%d P2:%d · %.0f PLN", rep.P1Count, rep.P2Count, rep.EstimatedTotalPln),
+				Payload: rep,
+			})
 		case "locate_objects":
 			if req.ImageBase64 == "" {
 				emit(agentStep{Tool: tool, Status: "skipped", Detail: "no image"})
@@ -143,13 +158,29 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 				var zoneSummary any = manifestSummary
 				if m, ok := manifestSummary.(map[string]any); ok {
 					zoneSummary = map[string]any{
-						"zones":      m["zones"],
-						"zone_count": m["zone_count"],
-						"prim_count": m["prim_count"],
+						"zones":                 m["zones"],
+						"zone_count":            m["zone_count"],
+						"prim_count":            m["prim_count"],
+						"total_surface_area_m2": m["total_surface_area_m2"],
+						"total_volume_m3":       m["total_volume_m3"],
 					}
 				}
 				if rawZones, err := json.Marshal(zoneSummary); err == nil {
 					ctxParts = append(ctxParts, "Use building zones from twin_manifest when prioritizing renovation: "+string(rawZones))
+				}
+			}
+			if boqReport != nil {
+				boqDigest := map[string]any{
+					"total_surface_area_m2":     boqReport.TotalSurfaceAreaM2,
+					"active_renovation_area_m2": boqReport.ActiveRenovationAreaM2,
+					"p1_count":                  boqReport.P1Count,
+					"p2_count":                  boqReport.P2Count,
+					"subtotal_pln":              boqReport.SubtotalPln,
+					"estimated_total_pln":       boqReport.EstimatedTotalPln,
+					"items":                     boqReport.Items,
+				}
+				if rawBoq, err := json.Marshal(boqDigest); err == nil {
+					ctxParts = append(ctxParts, "Deterministic Bill of Quantities (BoQ) & P1-P3 priorities (cite exact m² and PLN only from here): "+string(rawBoq))
 				}
 			}
 			if locateResult != "" && locateResult != "null" {
@@ -180,7 +211,17 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 	var faithReport *FaithfulnessReport
 	if advice != "" {
 		isPl := strings.EqualFold(req.Language, "Polish") || strings.EqualFold(req.Language, "pl")
-		rep := evaluateAdviceFaithfulnessInternal(advice, preferStringJSON(telemetry), sanitizeOllamaModel(req.Model), isPl)
+		faithTel := preferStringJSON(telemetry)
+		if boqReport != nil {
+			var telObj map[string]any
+			if json.Unmarshal([]byte(faithTel), &telObj) == nil && telObj != nil {
+				telObj["boq"] = boqReport
+				if mergedRaw, err := json.Marshal(telObj); err == nil {
+					faithTel = string(mergedRaw)
+				}
+			}
+		}
+		rep := evaluateAdviceFaithfulnessInternal(advice, faithTel, sanitizeOllamaModel(req.Model), isPl)
 		faithReport = &rep
 		emit(agentStep{
 			Tool:    "verify_faithfulness",
@@ -204,20 +245,21 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 		scorePct = faithReport.ScorePct
 	}
 	_, _ = publishTwinCloudEvent(context.Background(), "io.nequ3d.twin.agent.completed", agentSubject, map[string]any{
-		"model":             sanitizeOllamaModel(req.Model),
-		"tools":             tools,
-		"faithfulness_pct":  scorePct,
+		"model":            sanitizeOllamaModel(req.Model),
+		"tools":            tools,
+		"faithfulness_pct": scorePct,
 	})
 
 	result, _ := json.Marshal(map[string]any{
-		"status":            "ok",
-		"tools":             tools,
-		"telemetry":         json.RawMessage(preferRawJSON(telemetry)),
-		"manifest_summary":  manifestSummary,
-		"locate":            json.RawMessage(preferRawJSON(locateResult)),
-		"advice":            advice,
-		"faithfulness":      faithReport,
-		"completed_at":      time.Now().UTC().Format(time.RFC3339),
+		"status":           "ok",
+		"tools":            tools,
+		"telemetry":        json.RawMessage(preferRawJSON(telemetry)),
+		"manifest_summary": manifestSummary,
+		"boq":              boqReport,
+		"locate":           json.RawMessage(preferRawJSON(locateResult)),
+		"advice":           advice,
+		"faithfulness":     faithReport,
+		"completed_at":     time.Now().UTC().Format(time.RFC3339),
 	})
 	if app := application.Get(); app != nil {
 		app.Event.Emit("agentDone", string(result))
@@ -247,7 +289,7 @@ func normalizeAgentPlan(raw []string, req agentRequest, hasLocatePrompt bool) []
 	if !hasTelemetry && hasAsset {
 		normalized = append(normalized, "process_model")
 	}
-	normalized = append(normalized, "read_manifest")
+	normalized = append(normalized, "read_manifest", "estimate_boq")
 	if wantLocate && hasLocatePrompt && req.ImageBase64 != "" {
 		normalized = append(normalized, "locate_objects")
 	}
@@ -258,7 +300,7 @@ func normalizeAgentPlan(raw []string, req agentRequest, hasLocatePrompt bool) []
 func (a *App) planAgentTools(req agentRequest) ([]string, error) {
 	model := sanitizeOllamaModel(req.Model)
 	prompt := fmt.Sprintf(`You are a renovation digital-twin planner. Reply with ONLY JSON: {"tools":["..."]}.
-Allowed tools: process_model, read_manifest, locate_objects, advice, save_annotations.
+Allowed tools: process_model, read_manifest, estimate_boq, locate_objects, advice, save_annotations.
 Goal: %s
 Has asset_path: %t
 Has telemetry: %t

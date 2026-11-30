@@ -134,7 +134,13 @@ function getModelRoot(modelScene: any): Object3D | null {
 }
 
 function isInternalHelperMesh(mesh: Mesh, modelScene: any): boolean {
-  if (mesh.name === SECTION_HELPER_NAME) return true;
+  if (
+    mesh.name === SECTION_HELPER_NAME ||
+    mesh.name.startsWith("__nequ3d_") ||
+    Boolean(mesh.parent?.name?.startsWith("__nequ3d_"))
+  ) {
+    return true;
+  }
   if (modelScene?.bakedShadows?.has?.(mesh)) return true;
   if (
     modelScene?.shadow &&

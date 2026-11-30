@@ -4,12 +4,20 @@ import {
   $scene,
 } from "@google/model-viewer/lib/model-viewer-base.js";
 import {
+  Box3,
+  BoxGeometry,
   DoubleSide,
+  EdgesGeometry,
+  Group,
+  LineBasicMaterial,
+  LineSegments,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   Plane,
   PlaneGeometry,
   Vector3,
+  type BufferGeometry,
   type Material,
   type Object3D,
 } from "three";
@@ -498,7 +506,14 @@ export function applySectionPlane(): void {
 
   scene.traverse((obj) => {
     const mesh = obj as Mesh;
-    if (!mesh.isMesh || mesh.name === SECTION_HELPER_NAME) return;
+    if (
+      !mesh.isMesh ||
+      mesh.name === SECTION_HELPER_NAME ||
+      mesh.name.startsWith("__nequ3d_") ||
+      Boolean(mesh.parent?.name?.startsWith("__nequ3d_"))
+    ) {
+      return;
+    }
     const mats = Array.isArray(mesh.material)
       ? mesh.material
       : [mesh.material];
@@ -527,6 +542,12 @@ function clearSectionPlane(): void {
       if (!mesh.isMesh) return;
       if (mesh.name === SECTION_HELPER_NAME) {
         mesh.visible = false;
+        return;
+      }
+      if (
+        mesh.name.startsWith("__nequ3d_") ||
+        Boolean(mesh.parent?.name?.startsWith("__nequ3d_"))
+      ) {
         return;
       }
       const mats = Array.isArray(mesh.material)
@@ -573,6 +594,449 @@ function updateSectionHelper(
   helper.position.copy(point);
   helper.scale.set(span, span, 1);
   helper.lookAt(point.clone().add(normal));
+}
+
+const ZONE_HIGHLIGHT_NAME = "__nequ3d_zone_highlight";
+
+export type ZoneHighlightInput = {
+  id?: string;
+  label?: string;
+  status?: string;
+  prim_count?: number;
+  floor_area_m2?: number;
+  wall_area_m2?: number;
+  ceiling_area_m2?: number;
+  surface_area_m2?: number;
+  footprint_m2?: number;
+  volume_m3?: number;
+  bbox?: { min?: number[]; max?: number[] };
+  bbox_m?: { min?: number[]; max?: number[] };
+};
+
+function getModelRoot(modelScene: any): Object3D | null {
+  const gltfScene = modelScene?.currentGLTF?.scene as Object3D | undefined;
+  if (gltfScene) return gltfScene;
+  const gltfs = modelScene?.currentGLTFs as
+    | Array<{ scene?: Object3D }>
+    | undefined;
+  if (Array.isArray(gltfs) && gltfs[0]?.scene) return gltfs[0].scene;
+  return (modelScene as Object3D) ?? null;
+}
+
+function isHelperObject(obj: Object3D): boolean {
+  if (obj.name.startsWith("__nequ3d_")) return true;
+  if (obj.parent?.name?.startsWith("__nequ3d_")) return true;
+  const low = (obj.name || "").toLowerCase();
+  return low.includes("shadow") || low.includes("skybox");
+}
+
+function computeRootLocalBounds(root: Object3D): Box3 | null {
+  root.updateMatrixWorld(true);
+  const invRoot = root.matrixWorld.clone().invert();
+  const box = new Box3();
+  const tmp = new Vector3();
+  const mat = new Matrix4();
+  let found = false;
+
+  root.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (!mesh.isMesh || !mesh.visible || isHelperObject(mesh)) return;
+    const geom = mesh.geometry as BufferGeometry | undefined;
+    const pos = geom?.attributes?.position;
+    if (!pos || pos.count === 0) return;
+    mat.multiplyMatrices(invRoot, mesh.matrixWorld);
+    const step = Math.max(1, Math.floor(pos.count / 8000));
+    for (let i = 0; i < pos.count; i += step) {
+      tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mat);
+      box.expandByPoint(tmp);
+      found = true;
+    }
+  });
+  return found ? box : null;
+}
+
+function zoneStatusColorHex(status?: string): number {
+  switch ((status || "").toLowerCase()) {
+    case "replace":
+      return 0xef4444;
+    case "repair":
+      return 0xf59e0b;
+    case "ok":
+      return 0x10b981;
+    default:
+      return 0x00d2e6;
+  }
+}
+
+export function clearZoneHighlight(): void {
+  const viewer = boundViewer;
+  if (!viewer) return;
+  const scene = getMvScene(viewer);
+  if (!scene) return;
+  const root = getModelRoot(scene) || scene;
+  const existing =
+    root.getObjectByName(ZONE_HIGHLIGHT_NAME) ||
+    scene.getObjectByName(ZONE_HIGHLIGHT_NAME);
+  if (existing) {
+    existing.visible = false;
+    requestRender(viewer);
+  }
+}
+
+export function highlightZone3D(zone: ZoneHighlightInput | null): boolean {
+  const viewer = boundViewer;
+  if (!viewer || !zone) {
+    clearZoneHighlight();
+    return false;
+  }
+  const scene = getMvScene(viewer);
+  if (!scene) return false;
+  const root = getModelRoot(scene) || scene;
+  const rootBox = computeRootLocalBounds(root);
+
+  let minArr: number[] | undefined;
+  let maxArr: number[] | undefined;
+  let boxScale = 1;
+
+  if (unitScale === 1) {
+    if (zone.bbox_m?.min?.length === 3 && zone.bbox_m?.max?.length === 3) {
+      minArr = zone.bbox_m.min;
+      maxArr = zone.bbox_m.max;
+    } else if (zone.bbox?.min?.length === 3 && zone.bbox?.max?.length === 3) {
+      minArr = zone.bbox.min;
+      maxArr = zone.bbox.max;
+    }
+  } else {
+    if (zone.bbox?.min?.length === 3 && zone.bbox?.max?.length === 3) {
+      minArr = zone.bbox.min;
+      maxArr = zone.bbox.max;
+    } else if (zone.bbox_m?.min?.length === 3 && zone.bbox_m?.max?.length === 3) {
+      minArr = zone.bbox_m.min;
+      maxArr = zone.bbox_m.max;
+      boxScale = 1 / unitScale;
+    }
+  }
+
+  if ((!minArr || !maxArr) && rootBox) {
+    minArr = [rootBox.min.x, rootBox.min.y, rootBox.min.z];
+    maxArr = [rootBox.max.x, rootBox.max.y, rootBox.max.z];
+    boxScale = 1;
+  }
+  if (!minArr || !maxArr) return false;
+
+  const minX = minArr[0] * boxScale;
+  const minY = minArr[1] * boxScale;
+  const minZ = minArr[2] * boxScale;
+  const maxX = maxArr[0] * boxScale;
+  const maxY = maxArr[1] * boxScale;
+  const maxZ = maxArr[2] * boxScale;
+
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  const sx = Math.max(0.04, (maxX - minX) * 1.015);
+  const sy = Math.max(0.04, (maxY - minY) * 1.015);
+  const sz = Math.max(0.04, (maxZ - minZ) * 1.015);
+
+  const colorHex = zoneStatusColorHex(zone.status);
+  let group = root.getObjectByName(ZONE_HIGHLIGHT_NAME) as Group | undefined;
+  if (!group) {
+    group = new Group();
+    group.name = ZONE_HIGHLIGHT_NAME;
+
+    const unitCube = new BoxGeometry(1, 1, 1);
+    const fillMat = new MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.14,
+      side: DoubleSide,
+      depthWrite: false,
+    });
+    const fillMesh = new Mesh(unitCube, fillMat);
+    fillMesh.name = "__nequ3d_zone_box";
+    fillMesh.renderOrder = 997;
+    fillMesh.raycast = () => {};
+
+    const edgeGeo = new EdgesGeometry(unitCube);
+    const edgeMat = new LineBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+    });
+    const edgeLines = new LineSegments(edgeGeo, edgeMat);
+    edgeLines.name = "__nequ3d_zone_edges";
+    edgeLines.renderOrder = 998;
+    edgeLines.raycast = () => {};
+
+    group.add(fillMesh, edgeLines);
+    root.add(group);
+  } else {
+    const fill = group.getObjectByName("__nequ3d_zone_box") as Mesh | undefined;
+    if (fill) {
+      (fill.material as MeshBasicMaterial).color.setHex(colorHex);
+    }
+    const edges = group.getObjectByName("__nequ3d_zone_edges") as
+      | LineSegments
+      | undefined;
+    if (edges) {
+      (edges.material as LineBasicMaterial).color.setHex(colorHex);
+    }
+  }
+
+  group.visible = true;
+  group.position.set(cx, cy, cz);
+  group.scale.set(sx, sy, sz);
+
+  // Smoothly focus <model-viewer> cameraTarget on the highlighted 3D zone
+  try {
+    const mvCenter = viewer.getBoundingBoxCenter?.();
+    if (mvCenter && rootBox) {
+      const rootCenter = new Vector3();
+      rootBox.getCenter(rootCenter);
+      const delta = new Vector3(
+        cx - rootCenter.x,
+        cy - rootCenter.y,
+        cz - rootCenter.z,
+      ).applyQuaternion(root.quaternion);
+      const tx = mvCenter.x + delta.x;
+      const ty = mvCenter.y + delta.y;
+      const tz = mvCenter.z + delta.z;
+      (viewer as any).cameraTarget = `${tx}m ${ty}m ${tz}m`;
+    }
+  } catch {
+    /* ignore if camera target API not yet ready */
+  }
+
+  requestRender(viewer);
+  return true;
+}
+
+const CLIENT_ZONE_HINTS: Array<[string, string[]]> = [
+  ["kitchen", ["kitchen", "kuchni", "cook"]],
+  ["bathroom", ["bath", "lazien", "łazien", "toilet", "wc", "shower"]],
+  ["facade", ["facade", "elewac", "exterior", "wall_ext"]],
+  ["roof", ["roof", "dach", "ceiling_ext"]],
+  ["floor", ["floor", "podlog", "podłog", "slab"]],
+  ["living", ["living", "salon", "lounge"]],
+  ["corridor", ["corridor", "hall", "korytarz"]],
+  ["structure", ["struct", "beam", "column", "pillar"]],
+];
+
+function guessClientZoneId(name: string): string {
+  const low = name.toLowerCase();
+  for (const [zid, hints] of CLIENT_ZONE_HINTS) {
+    if (hints.some((h) => low.includes(h))) return zid;
+  }
+  return "scan_envelope";
+}
+
+/** Normalize stage up-axis; Reality Scan / OpenUSD may be Y or Z. */
+export function resolveViewerUpAxis(upAxis?: string | null): "Y" | "Z" {
+  return String(upAxis || "Y").trim().toUpperCase() === "Z" ? "Z" : "Y";
+}
+
+/**
+ * Computes exact world-space m² / m³ metrics from loaded Three.js meshes
+ * when previewing a direct .glb or loading an older manifest without m² fields.
+ * Normal split matches Core twin_manifest.py (n_up along Y or Z).
+ */
+export function enrichZonesFromViewer<T extends ZoneHighlightInput>(
+  viewerEl: HTMLElement | null,
+  existingZones: T[],
+  upAxis?: string | null,
+): T[] {
+  const viewer = (viewerEl as ModelViewerEl | null) ?? boundViewer;
+  if (!viewer) return existingZones;
+  const scene = getMvScene(viewer);
+  if (!scene) return existingZones;
+  const root = getModelRoot(scene);
+  if (!root) return existingZones;
+
+  const axis = resolveViewerUpAxis(upAxis);
+  const zUp = axis === "Z";
+
+  root.updateMatrixWorld(true);
+  const invRoot = root.matrixWorld.clone().invert();
+  const mat = new Matrix4();
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  const ab = new Vector3();
+  const ac = new Vector3();
+  const cross = new Vector3();
+
+  type Acc = {
+    label: string;
+    prims: number;
+    floorM2: number;
+    wallM2: number;
+    ceilingM2: number;
+    areaM2: number;
+    box: Box3;
+  };
+  const byZone = new Map<string, Acc>();
+  let totalAreaM2 = 0;
+  let totalFloorM2 = 0;
+  let totalWallM2 = 0;
+  let totalCeilingM2 = 0;
+  const totalBox = new Box3();
+  let totalPrims = 0;
+
+  root.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (!mesh.isMesh || !mesh.visible || isHelperObject(mesh)) return;
+    const geom = mesh.geometry as BufferGeometry | undefined;
+    const pos = geom?.attributes?.position;
+    if (!pos || pos.count < 3) return;
+
+    mat.multiplyMatrices(invRoot, mesh.matrixWorld);
+    const meshBox = new Box3();
+    let meshArea = 0;
+    let meshFloor = 0;
+    let meshWall = 0;
+    let meshCeiling = 0;
+    const idx = geom.index;
+    const triCount = idx
+      ? Math.floor(idx.count / 3)
+      : Math.floor(pos.count / 3);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      a.set(pos.getX(i0), pos.getY(i0), pos.getZ(i0)).applyMatrix4(mat);
+      b.set(pos.getX(i1), pos.getY(i1), pos.getZ(i1)).applyMatrix4(mat);
+      c.set(pos.getX(i2), pos.getY(i2), pos.getZ(i2)).applyMatrix4(mat);
+      meshBox.expandByPoint(a).expandByPoint(b).expandByPoint(c);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      cross.crossVectors(ab, ac);
+      const len = cross.length();
+      if (len > 1e-11) {
+        const triArea = 0.5 * len * unitScale * unitScale;
+        // Same thresholds as nequ3d-core/twin_manifest.compute_surface_breakdown_m2
+        const nUp = (zUp ? cross.z : cross.y) / len;
+        meshArea += triArea;
+        if (nUp >= 0.65) meshFloor += triArea;
+        else if (nUp <= -0.65) meshCeiling += triArea;
+        else if (Math.abs(nUp) <= 0.45) meshWall += triArea;
+      }
+    }
+
+    if (meshBox.isEmpty()) return;
+    totalPrims += 1;
+    totalAreaM2 += meshArea;
+    totalFloorM2 += meshFloor;
+    totalWallM2 += meshWall;
+    totalCeilingM2 += meshCeiling;
+    totalBox.union(meshBox);
+
+    const hintBlob = `${mesh.name || ""} ${mesh.parent?.name || ""}`;
+    const zid = guessClientZoneId(hintBlob);
+    const cur = byZone.get(zid);
+    if (cur) {
+      cur.prims += 1;
+      cur.floorM2 += meshFloor;
+      cur.wallM2 += meshWall;
+      cur.ceilingM2 += meshCeiling;
+      cur.areaM2 += meshArea;
+      cur.box.union(meshBox);
+    } else {
+      byZone.set(zid, {
+        label:
+          zid === "scan_envelope"
+            ? "Main Scan Zone"
+            : zid.charAt(0).toUpperCase() + zid.slice(1),
+        prims: 1,
+        floorM2: meshFloor,
+        wallM2: meshWall,
+        ceilingM2: meshCeiling,
+        areaM2: meshArea,
+        box: meshBox.clone(),
+      });
+    }
+  });
+
+  if (totalPrims === 0 || totalBox.isEmpty()) return existingZones;
+
+  const boxToMetrics = (box: Box3) => {
+    const minM = [
+      Number((box.min.x * unitScale).toFixed(4)),
+      Number((box.min.y * unitScale).toFixed(4)),
+      Number((box.min.z * unitScale).toFixed(4)),
+    ];
+    const maxM = [
+      Number((box.max.x * unitScale).toFixed(4)),
+      Number((box.max.y * unitScale).toFixed(4)),
+      Number((box.max.z * unitScale).toFixed(4)),
+    ];
+    const dx = Math.max(0, maxM[0] - minM[0]);
+    const dy = Math.max(0, maxM[1] - minM[1]);
+    const dz = Math.max(0, maxM[2] - minM[2]);
+    // Y-up footprint = XZ; Z-up footprint = XY (matches twin_manifest._bbox_dimensions_m)
+    const footprint = zUp ? dx * dy : dx * dz;
+    return {
+      bbox_m: { min: minM, max: maxM },
+      footprint_m2: Number(footprint.toFixed(2)),
+      volume_m3: Number((dx * dy * dz).toFixed(2)),
+    };
+  };
+
+  if (!existingZones.length) {
+    const out: T[] = [];
+    byZone.forEach((acc, zid) => {
+      const m = boxToMetrics(acc.box);
+      out.push({
+        id: zid,
+        label: acc.label,
+        status: "unknown",
+        prim_count: acc.prims,
+        floor_area_m2: Number(acc.floorM2.toFixed(2)),
+        wall_area_m2: Number(acc.wallM2.toFixed(2)),
+        ceiling_area_m2: Number(acc.ceilingM2.toFixed(2)),
+        surface_area_m2: Number(acc.areaM2.toFixed(2)),
+        footprint_m2: m.footprint_m2,
+        volume_m3: m.volume_m3,
+        bbox_m: m.bbox_m,
+      } as T);
+    });
+    return out;
+  }
+
+  // Backfill missing normal-decomposed floor/wall/ceiling m² on single-zone scans or legacy manifests
+  if (
+    existingZones.length === 1 &&
+    !(existingZones[0].floor_area_m2 && existingZones[0].floor_area_m2 > 0)
+  ) {
+    const m = boxToMetrics(totalBox);
+    const rawLabel = String(existingZones[0].label || "");
+    const cleanLabel =
+      !rawLabel ||
+      rawLabel.toLowerCase().startsWith("zone jan") ||
+      rawLabel.toLowerCase().includes("poly") ||
+      rawLabel === "Scan Envelope"
+        ? "Main Scan Zone"
+        : rawLabel;
+    return [
+      {
+        ...existingZones[0],
+        label: cleanLabel,
+        floor_area_m2: Number(totalFloorM2.toFixed(2)),
+        wall_area_m2: Number(totalWallM2.toFixed(2)),
+        ceiling_area_m2: Number(totalCeilingM2.toFixed(2)),
+        surface_area_m2:
+          existingZones[0].surface_area_m2 && existingZones[0].surface_area_m2 > 0
+            ? existingZones[0].surface_area_m2
+            : Number(totalAreaM2.toFixed(2)),
+        footprint_m2: existingZones[0].footprint_m2 || m.footprint_m2,
+        volume_m3: existingZones[0].volume_m3 || m.volume_m3,
+        bbox_m: existingZones[0].bbox_m || m.bbox_m,
+      },
+    ];
+  }
+
+  return existingZones;
 }
 
 function clamp01(v: number): number {

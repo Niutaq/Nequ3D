@@ -246,7 +246,7 @@ func collectGroundTruthNumbers(tel map[string]any) []float64 {
 	for _, k := range []string{
 		"total_vertices", "total_faces", "mesh_count", "texture_count",
 		"material_count", "total_prim_count", "avg_psnr_db", "avg_ssim",
-		"vram_reduction", "bpp",
+		"vram_reduction", "bpp", "total_surface_area_m2", "total_volume_m3",
 	} {
 		addAny(tel[k])
 	}
@@ -254,12 +254,46 @@ func collectGroundTruthNumbers(tel map[string]any) []float64 {
 		addAny(tm["zone_count"])
 		addAny(tm["prim_count"])
 		addAny(tm["meters_per_unit"])
+		addAny(tm["total_surface_area_m2"])
+		addAny(tm["total_volume_m3"])
 	}
 	if zones, ok := tel["zones"].([]any); ok {
 		addFloat(float64(len(zones)))
 		for _, z := range zones {
 			if zm, ok := z.(map[string]any); ok {
 				addAny(zm["prim_count"])
+				addAny(zm["surface_area_m2"])
+				addAny(zm["floor_area_m2"])
+				addAny(zm["wall_area_m2"])
+				addAny(zm["ceiling_area_m2"])
+				addAny(zm["footprint_m2"])
+				addAny(zm["volume_m3"])
+			}
+		}
+	}
+	if boq, ok := tel["boq"].(map[string]any); ok {
+		for _, bk := range []string{
+			"total_floor_area_m2", "total_wall_area_m2", "total_ceiling_area_m2",
+			"total_surface_area_m2", "total_basis_area_m2", "active_renovation_area_m2", "total_volume_m3",
+			"subtotal_pln", "contingency_pln", "estimated_total_pln",
+			"repair_rate_pln_m2", "replace_rate_pln_m2", "p1_count", "p2_count", "p3_count",
+		} {
+			addAny(boq[bk])
+		}
+		if items, ok := boq["items"].([]any); ok {
+			for _, it := range items {
+				if im, ok := it.(map[string]any); ok {
+					addAny(im["floor_area_m2"])
+					addAny(im["wall_area_m2"])
+					addAny(im["ceiling_area_m2"])
+					addAny(im["surface_area_m2"])
+					addAny(im["basis_area_m2"])
+					addAny(im["footprint_m2"])
+					addAny(im["volume_m3"])
+					addAny(im["unit_rate_pln_m2"])
+					addAny(im["estimated_cost_pln"])
+					addAny(im["priority_score"])
+				}
 			}
 		}
 	}

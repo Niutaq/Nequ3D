@@ -194,9 +194,37 @@ func writeAnnotationsUSDA(path string, manifest map[string]any) error {
 			}
 			label, _ := zm["label"].(string)
 			status, _ := zm["status"].(string)
+			priority, _ := zm["priority"].(string)
+			areaM2 := floatFromMap(zm, "surface_area_m2")
+			floorM2 := floatFromMap(zm, "floor_area_m2")
+			wallM2 := floatFromMap(zm, "wall_area_m2")
+			ceilingM2 := floatFromMap(zm, "ceiling_area_m2")
+			fpM2 := floatFromMap(zm, "footprint_m2")
+			volM3 := floatFromMap(zm, "volume_m3")
 			b = append(b, []byte(fmt.Sprintf("        def Xform \"%s\"\n        {\n", id))...)
 			b = append(b, []byte(fmt.Sprintf("            custom string nequ3d:zoneLabel = \"%s\"\n", escapeUSDA(label)))...)
 			b = append(b, []byte(fmt.Sprintf("            custom string nequ3d:status = \"%s\"\n", escapeUSDA(status)))...)
+			if priority != "" {
+				b = append(b, []byte(fmt.Sprintf("            custom string nequ3d:priority = \"%s\"\n", escapeUSDA(priority)))...)
+			}
+			if floorM2 > 0 {
+				b = append(b, []byte(fmt.Sprintf("            custom double nequ3d:floorAreaM2 = %g\n", floorM2))...)
+			}
+			if wallM2 > 0 {
+				b = append(b, []byte(fmt.Sprintf("            custom double nequ3d:wallAreaM2 = %g\n", wallM2))...)
+			}
+			if ceilingM2 > 0 {
+				b = append(b, []byte(fmt.Sprintf("            custom double nequ3d:ceilingAreaM2 = %g\n", ceilingM2))...)
+			}
+			if areaM2 > 0 {
+				b = append(b, []byte(fmt.Sprintf("            custom double nequ3d:surfaceAreaM2 = %g\n", areaM2))...)
+			}
+			if fpM2 > 0 {
+				b = append(b, []byte(fmt.Sprintf("            custom double nequ3d:footprintM2 = %g\n", fpM2))...)
+			}
+			if volM3 > 0 {
+				b = append(b, []byte(fmt.Sprintf("            custom double nequ3d:volumeM3 = %g\n", volM3))...)
+			}
 			b = append(b, []byte("        }\n\n")...)
 		}
 	}

@@ -811,8 +811,12 @@ def _analyze_usd_stage_inner(file_path, target_bpp="5", target_steps="150", unpa
                 "prim_count": len(manifest.get("prims") or []),
                 "up_axis": manifest.get("up_axis"),
                 "meters_per_unit": manifest.get("meters_per_unit"),
+                "total_surface_area_m2": manifest.get("total_surface_area_m2"),
+                "total_volume_m3": manifest.get("total_volume_m3"),
                 "integrity": manifest.get("integrity"),
             }
+            telemetry["total_surface_area_m2"] = manifest.get("total_surface_area_m2", 0.0)
+            telemetry["total_volume_m3"] = manifest.get("total_volume_m3", 0.0)
             telemetry["twin_manifest_path"] = layer_paths.get("twin_manifest_path", "")
             telemetry["annotations_usda"] = layer_paths.get("annotations_usda", "")
             telemetry["composed_usda"] = layer_paths.get("composed_usda", "")
@@ -824,6 +828,13 @@ def _analyze_usd_stage_inner(file_path, target_bpp="5", target_steps="150", unpa
                     "status": z.get("status"),
                     "prim_count": len(z.get("prim_paths") or []),
                     "bbox": z.get("bbox"),
+                    "bbox_m": z.get("bbox_m"),
+                    "surface_area_m2": z.get("surface_area_m2", 0.0),
+                    "floor_area_m2": z.get("floor_area_m2", 0.0),
+                    "wall_area_m2": z.get("wall_area_m2", 0.0),
+                    "ceiling_area_m2": z.get("ceiling_area_m2", 0.0),
+                    "footprint_m2": z.get("footprint_m2", 0.0),
+                    "volume_m3": z.get("volume_m3", 0.0),
                 }
                 for z in (manifest.get("zones") or [])
             ]

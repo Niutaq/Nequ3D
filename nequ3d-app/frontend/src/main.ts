@@ -1,7 +1,9 @@
 // frontend/src/main.ts
 // Global base styles are loaded via /style.css in index.html
 import {
+  ComputeTwinBoQ,
   EvaluateAdviceFaithfulness,
+  ExportRenovationReport,
   GenerateRenovationAdvice,
   GetTwinEvents,
   ProcessModel,
@@ -23,6 +25,9 @@ import {
   bindViewerTools,
   clearMeasurements,
   clearPinNotes,
+  clearZoneHighlight,
+  enrichZonesFromViewer,
+  resolveViewerUpAxis,
   focusMeasurement,
   formatDistance,
   getMeasurements,
@@ -30,6 +35,7 @@ import {
   getSectionAxis,
   getSectionT,
   getToolMode,
+  highlightZone3D,
   isSectionEnabled,
   loadPinNotes,
   readModelExtents,
@@ -68,8 +74,17 @@ type BuildingZone = {
   id?: string;
   label?: string;
   status?: string;
+  priority?: string;
+  priority_score?: number;
   prim_count?: number;
+  floor_area_m2?: number;
+  wall_area_m2?: number;
+  ceiling_area_m2?: number;
+  surface_area_m2?: number;
+  footprint_m2?: number;
+  volume_m3?: number;
   bbox?: { min?: number[]; max?: number[] };
+  bbox_m?: { min?: number[]; max?: number[] };
 };
 type ModelChoice = "gemma:2b" | "llama3" | "mistral" | "llava";
 type TextScale = "sm" | "md" | "lg";
@@ -745,6 +760,89 @@ style.textContent = `
   }
   .measure-row.clickable { cursor: pointer; }
   .measure-row.clickable:hover { border-color: var(--accent-teal); background: var(--bg-surface-hover); }
+  .measure-row.zone-active { border-color: var(--accent-teal); background: var(--accent-teal-dim); box-shadow: 0 0 0 1px rgba(0, 210, 230, 0.25); }
+  .prio-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 1px 6px; border-radius: 6px; font-family: var(--font-mono);
+    font-size: 0.66rem; font-weight: 800; letter-spacing: 0.03em; margin-right: 6px;
+  }
+  .prio-badge.p1 { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
+  .prio-badge.p2 { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); }
+  .prio-badge.p3 { background: rgba(148, 163, 184, 0.15); color: var(--text-muted); border: 1px solid var(--border-color); }
+  .prio-badge.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+  .boq-kpi-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;
+  }
+  .boq-kpi-box {
+    background: var(--bg-surface); border: 1px solid var(--border-color);
+    border-radius: 7px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .boq-kpi-lbl { font-family: var(--font-mono); font-size: 0.62rem; color: var(--text-muted); text-transform: uppercase; }
+  .boq-kpi-val { font-family: var(--font-mono); font-size: 0.82rem; font-weight: 800; color: var(--accent-teal); }
+  .boq-rates-row {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;
+  }
+  .boq-rate-field { display: flex; flex-direction: column; gap: 3px; }
+  .boq-rate-field label { font-family: var(--font-mono); font-size: 0.63rem; color: var(--text-muted); }
+  .boq-rate-field input {
+    background: var(--bg-surface); border: 1px solid var(--border-strong); color: var(--text-main);
+    border-radius: 6px; padding: 5px 8px; font-family: var(--font-mono); font-size: 0.76rem; width: 100%; outline: none;
+  }
+  .boq-rate-field input:focus { border-color: var(--accent-teal); }
+  .boq-item-row {
+    display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
+    border-radius: 7px; background: var(--bg-surface); border: 1px solid var(--border-color);
+    font-size: 0.72rem;
+  }
+  .boq-item-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-family: var(--font-mono); }
+  .boq-item-scope { font-family: var(--font-sans); font-size: 0.7rem; color: var(--text-muted); line-height: 1.3; }
+  .boq-hud {
+    position: absolute;
+    left: 18px;
+    bottom: 78px;
+    z-index: 33;
+    background: rgba(15, 23, 42, 0.9);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    width: 248px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    color: #f8fafc;
+    animation: blurReveal 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .boq-hud[hidden] { display: none; }
+  .boq-formula-box {
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+    padding-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 0.63rem;
+    line-height: 1.42;
+    color: #94a3b8;
+  }
+  .boq-formula-box strong { color: #00d2e6; }
+  .boq-math-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+  }
+  .boq-math-pill {
+    background: rgba(30, 41, 59, 0.88);
+    border: 1px solid rgba(148, 163, 184, 0.26);
+    border-radius: 7px;
+    padding: 5px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    color: #94a3b8;
+    white-space: nowrap;
+  }
+  .boq-math-pill strong { color: #f8fafc; font-size: 0.74rem; }
   .measure-row strong { color: var(--accent-teal); font-size: 0.9rem; flex-shrink: 0; }
   .measure-row-actions { display: flex; align-items: center; gap: 8px; }
   .measure-del-btn {
@@ -1123,6 +1221,9 @@ let currentRawTelemetry: string | null = null;
 let currentTelemetryData: any = null;
 let currentFaithfulness: any = null;
 let twinCloudEvents: any[] = [];
+let activeZonesState: BuildingZone[] = [];
+let activeHighlightedZoneId = "";
+let currentBoQReport: any = null;
 
 const comparisonState = {
   split: 50,
@@ -1285,6 +1386,7 @@ function initUI(): void {
           <button type="button" class="tool-btn" id="btn-clear-measure" data-i18n="measureClear"></button>
           <div class="tool-sep"></div>
           <button type="button" class="tool-btn" id="btn-nav-hud" data-i18n="navToggle"></button>
+          <button type="button" class="tool-btn" id="btn-boq-hud" data-i18n="boqMathToggle"></button>
         </div>
 
         <div id="pin-popover" class="pin-popover" hidden>
@@ -1314,6 +1416,14 @@ function initUI(): void {
             <span data-i18n="navPitch"></span>
           </div>
           <div class="nav-mouse-hint" data-i18n="navMouseHint"></div>
+        </div>
+
+        <div id="boq-hud" class="boq-hud" hidden>
+          <div class="nav-hud-header">
+            <span class="nav-hud-title" data-i18n="boqMathTitle"></span>
+            <button type="button" id="btn-boq-hud-close" class="nav-reset-btn" data-i18n="boqMathClose"></button>
+          </div>
+          <div id="boq-hud-body" style="display:flex;flex-direction:column;gap:7px;"></div>
         </div>
 
         <div id="section-rail" class="section-rail" aria-hidden="true">
@@ -1354,11 +1464,46 @@ function initUI(): void {
           <div id="zones-list" class="measure-list">
             <div class="measure-hint" data-i18n="zonesEmpty"></div>
           </div>
-          <button id="btn-save-twin" class="technical-button" style="width:100%; margin-top:4px;" type="button">
+          <button id="btn-save-twin" class="technical-button" style="width:100%; margin-top:2px; padding:10px 14px;" type="button">
             <span data-i18n="saveTwinBtn"></span>
           </button>
           <div id="twin-save-status" class="measure-hint"></div>
-          <details id="ce-drawer" class="simready-card" style="margin-top:6px;">
+
+          <details id="boq-drawer" class="simready-card" style="margin-top:4px;">
+            <summary>
+              <span data-i18n="boqTitle"></span>
+              <span id="boq-total-badge" class="simready-badge ok">0 PLN</span>
+            </summary>
+            <div class="simready-checks">
+              <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+                <select id="boq-basis" name="boq-basis" aria-label="Basis" class="technical-select" style="padding:6px 10px;font-size:0.76rem;flex:1;">
+                  <option value="floor" data-i18n="boqBasisFloor"></option>
+                  <option value="walls" data-i18n="boqBasisWalls"></option>
+                  <option value="walls_ceiling" data-i18n="boqBasisInterior"></option>
+                  <option value="total_mesh" data-i18n="boqBasisMesh"></option>
+                </select>
+                <button type="button" id="btn-boq-hud-inline" class="nav-reset-btn" style="padding:5px 9px;font-size:0.72rem;" data-i18n-title="boqMathTitle" data-i18n="boqMathToggle"></button>
+              </div>
+              <div id="boq-summary" class="boq-kpi-grid"></div>
+              <div class="boq-rates-row">
+                <div class="boq-rate-field">
+                  <label for="boq-repair-rate" data-i18n="boqRepairRate"></label>
+                  <input type="number" id="boq-repair-rate" name="boq-repair-rate" min="10" max="5000" step="10" value="180" />
+                </div>
+                <div class="boq-rate-field">
+                  <label for="boq-replace-rate" data-i18n="boqReplaceRate"></label>
+                  <input type="number" id="boq-replace-rate" name="boq-replace-rate" min="10" max="10000" step="10" value="460" />
+                </div>
+              </div>
+              <div id="boq-items-list" class="ce-list" style="max-height:130px;"></div>
+              <button id="btn-export-boq" class="technical-button" style="width:100%; margin-top:4px; padding:8px 12px;" type="button">
+                <span data-i18n="boqExportBtn"></span>
+              </button>
+              <div id="boq-export-status" class="measure-hint" style="font-size:0.72rem;"></div>
+            </div>
+          </details>
+
+          <details id="ce-drawer" class="simready-card" style="margin-top:4px;">
             <summary>
               <span data-i18n="ceTitle"></span>
               <span id="ce-count-badge" class="simready-badge ok">0</span>
@@ -1367,15 +1512,20 @@ function initUI(): void {
               <div id="ce-timeline-list" class="ce-list"></div>
             </div>
           </details>
-        </div>
 
-        <div class="panel-section">
-          <span class="section-label" data-i18n="locateTitle"></span>
-          <input type="text" id="locate-prompt" name="locate-prompt" autocomplete="off" class="technical-select" data-i18n-placeholder="locatePrompt" placeholder="crack, moisture, window">
-          <button id="btn-locate" class="technical-button" style="width:100%; margin-top:4px;" type="button">
-            <span data-i18n="locateBtn"></span>
-          </button>
-          <div id="locate-list" class="measure-list"></div>
+          <details class="simready-card" style="margin-top:4px;">
+            <summary>
+              <span data-i18n="locateTitle"></span>
+              <span class="simready-badge ok">AI</span>
+            </summary>
+            <div class="simready-checks">
+              <input type="text" id="locate-prompt" name="locate-prompt" autocomplete="off" class="technical-select" style="padding:7px 10px;font-size:0.78rem;" data-i18n-placeholder="locatePrompt" placeholder="crack, moisture, window">
+              <button id="btn-locate" class="technical-button" style="width:100%; margin-top:4px; padding:8px 12px;" type="button">
+                <span data-i18n="locateBtn"></span>
+              </button>
+              <div id="locate-list" class="measure-list"></div>
+            </div>
+          </details>
         </div>
 
         <div class="panel-section" style="flex: 1 0 auto; display: flex; flex-direction: column;">
@@ -1624,10 +1774,14 @@ function initViewerToolsUI(): void {
       });
     });
 
-  setMeasurementsListener((items) => renderMeasureList(items));
+  setMeasurementsListener((items) => {
+    renderMeasureList(items);
+    void refreshTwinBoQ();
+  });
   setPinsListener((items) => {
     persistPinsForCurrentAsset(items);
     renderPinList(items);
+    void refreshTwinBoQ();
   });
   setPinSurfaceClickListener((point) => openPinPopover(point));
   setPendingListener((pending) => setMeasureHint(pending));
@@ -1674,6 +1828,18 @@ function initViewerToolsUI(): void {
     reattachPinHotspots();
     updateDimsBadge(viewer);
     if (isSectionEnabled()) applySectionPlane();
+    const enriched = enrichZonesFromViewer(
+      viewer,
+      activeZonesState,
+      resolveTelemetryUpAxis(currentTelemetryData),
+    );
+    if (enriched.length > 0) {
+      activeZonesState = enriched;
+      if (currentTelemetryData) {
+        currentTelemetryData.zones = enriched;
+      }
+      renderZonesList(activeZonesState);
+    }
   });
 
   activateToolMode("orbit");
@@ -2017,12 +2183,16 @@ function activateToolMode(mode: ToolMode): void {
     btn.classList.toggle("active", btn.dataset.tool === mode);
   });
 
+  const hint = getEl<HTMLParagraphElement>("measure-hint");
   if (mode === "pin") {
-    const hint = getEl<HTMLParagraphElement>("measure-hint");
+    hint.hidden = false;
     hint.classList.remove("pending");
     hint.textContent = IntLayer.t.pinHint;
   } else if (mode === "measure") {
+    hint.hidden = false;
     setMeasureHint(false);
+  } else {
+    hint.hidden = true;
   }
 
   if (mode === "section") {
@@ -2104,9 +2274,11 @@ function updateDimsBadge(viewer: any): void {
   }
   const { size } = extents;
   badge.hidden = false;
+  const fmtCompact = (m: number) =>
+    Math.abs(m) >= 1 ? `${m.toFixed(1)}` : `${Math.round(m * 1000)}mm`;
   animateBlurValue(
     badge,
-    `${IntLayer.t.dimsLabel}: ${formatDistance(size.x)} × ${formatDistance(size.y)} × ${formatDistance(size.z)}`,
+    `${fmtCompact(size.x)} × ${fmtCompact(size.y)} × ${fmtCompact(size.z)} m`,
   );
 }
 
@@ -2178,6 +2350,27 @@ function attachEventListeners(): void {
   );
   getEl<HTMLButtonElement>("btn-save-twin").addEventListener("click", () => {
     void saveTwinAnnotations();
+  });
+  getEl<HTMLButtonElement>("btn-export-boq").addEventListener("click", () => {
+    void exportTwinBoQReport();
+  });
+  getEl<HTMLInputElement>("boq-repair-rate").addEventListener("change", () => {
+    void refreshTwinBoQ();
+  });
+  getEl<HTMLInputElement>("boq-replace-rate").addEventListener("change", () => {
+    void refreshTwinBoQ();
+  });
+  getEl<HTMLSelectElement>("boq-basis").addEventListener("change", () => {
+    void refreshTwinBoQ();
+  });
+  getEl<HTMLButtonElement>("btn-boq-hud").addEventListener("click", () => {
+    setBoqHudVisible(!boqHudVisible);
+  });
+  getEl<HTMLButtonElement>("btn-boq-hud-inline").addEventListener("click", () => {
+    setBoqHudVisible(!boqHudVisible);
+  });
+  getEl<HTMLButtonElement>("btn-boq-hud-close").addEventListener("click", () => {
+    setBoqHudVisible(false);
   });
   getEl<HTMLButtonElement>("btn-locate").addEventListener("click", () => {
     void runLocateFromViewer();
@@ -2480,8 +2673,9 @@ async function runAnalysis(): Promise<void> {
     const parsedJson = parseTelemetry(result);
     currentRawTelemetry = result;
     currentTelemetryData = parsedJson;
+    activeZonesState = ((parsedJson.zones as BuildingZone[]) || []).slice();
     await hydrateViewers(parsedJson);
-    renderZonesList((parsedJson.zones as BuildingZone[]) || []);
+    renderZonesList(activeZonesState);
     if (typeof parsedJson.environment_splat_path === "string" && parsedJson.environment_splat_path) {
       currentSplatPath = String(parsedJson.environment_splat_path);
       autoSplatCache = null;
@@ -2515,6 +2709,8 @@ async function hydrateViewers(telemetry: PipelineTelemetry): Promise<void> {
   const rawMpu = Number(twinMeta?.meters_per_unit ?? 1);
   const alreadyScaled = Boolean(telemetry.proxy_scaled_to_meters);
   setUnitScale(!alreadyScaled && Number.isFinite(rawMpu) && rawMpu > 0 ? rawMpu : 1);
+  activeHighlightedZoneId = "";
+  clearZoneHighlight();
   clearMeasurements();
   restorePinsForCurrentAsset();
   topViewActive = false;
@@ -3021,6 +3217,9 @@ function setMeshPath(path: string): void {
   currentSplatPath = "";
   autoSplatCache = null;
   setUnitScale(1);
+  activeHighlightedZoneId = "";
+  activeZonesState = [];
+  clearZoneHighlight();
   clearMeasurements();
   restorePinsForCurrentAsset();
   topViewActive = false;
@@ -3100,12 +3299,16 @@ async function runAdvice(
       debugHtml;
   }
 
+  const enrichedTelemetry = currentBoQReport
+    ? { ...parsedTelemetry, boq: currentBoQReport }
+    : parsedTelemetry;
+
   const payload = JSON.stringify({
     model: selectedModel,
     language: IntLayer.currentLang === "pl" ? "Polish" : "English",
     analysis_mode: qualityAvailable ? "mesh_ntc" : "geometry_only",
     ntc_bypassed: !qualityAvailable || Boolean(parsedTelemetry.ntc_bypassed),
-    telemetry: parsedTelemetry,
+    telemetry: enrichedTelemetry,
     raw_telemetry: rawTelemetry,
     image_base64: imageBase64,
   });
@@ -3273,6 +3476,13 @@ function parseTelemetry(raw: string): PipelineTelemetry {
   return parsed;
 }
 
+function resolveTelemetryUpAxis(telemetry: PipelineTelemetry | null | undefined): "Y" | "Z" {
+  const twin = telemetry?.twin_manifest as { up_axis?: string } | undefined;
+  return resolveViewerUpAxis(
+    String(telemetry?.up_axis || twin?.up_axis || "Y"),
+  );
+}
+
 function resolveMeshPath(telemetry: PipelineTelemetry): string {
   const proxy = telemetry.proxy_glb_path
     ? toHostPath(telemetry.proxy_glb_path)
@@ -3355,21 +3565,100 @@ function isSupportedAsset(path: string): boolean {
   return isUSDAsset(path) || isMeshRenderable(path) || isSplatAsset(path);
 }
 
-function translateZoneStatus(status: string): string {
-  switch (status) {
-    case "ok":
-      return IntLayer.t.zoneStatusOk;
-    case "replace":
-      return IntLayer.t.zoneStatusReplace;
+let boqHudVisible = false;
+
+function setBoqHudVisible(visible: boolean): void {
+  boqHudVisible = visible;
+  const hud = document.getElementById("boq-hud");
+  const btn = document.getElementById("btn-boq-hud");
+  const inlineBtn = document.getElementById("btn-boq-hud-inline");
+  if (hud) hud.hidden = !visible;
+  if (btn) btn.classList.toggle("active", visible);
+  if (inlineBtn) inlineBtn.classList.toggle("active", visible);
+  if (visible) renderBoqHudContent(currentBoQReport);
+}
+
+function renderBoqHudContent(rep: any): void {
+  const body = document.getElementById("boq-hud-body");
+  if (!body) return;
+  const isPl = IntLayer.currentLang === "pl";
+
+  const floor = Number(rep?.total_floor_area_m2 ?? 0);
+  const wall = Number(rep?.total_wall_area_m2 ?? 0);
+  const ceiling = Number(rep?.total_ceiling_area_m2 ?? 0);
+  const mesh = Number(rep?.total_surface_area_m2 ?? 0);
+  const subtotal = Number(rep?.subtotal_pln ?? 0);
+  const grandTotal = Number(rep?.estimated_total_pln ?? 0);
+
+  const footer = isPl
+    ? `<strong>Koszt</strong> = m² × stawka (+10%)<br>nieznany / OK = <strong>0 PLN</strong>` +
+      (subtotal > 0 ? `<br>Razem: <strong>${Math.round(grandTotal).toLocaleString()} PLN</strong>` : "")
+    : `<strong>Cost</strong> = m² × rate (+10%)<br>unknown / OK = <strong>0 PLN</strong>` +
+      (subtotal > 0 ? `<br>Total: <strong>${Math.round(grandTotal).toLocaleString()} PLN</strong>` : "");
+
+  body.innerHTML = `
+    <div class="boq-math-grid">
+      <div class="boq-math-pill" title="n_y ≥ 0.65"><span>${IntLayer.t.zoneFloorShort}</span><strong>${floor.toFixed(1)} m²</strong></div>
+      <div class="boq-math-pill" title="|n_y| ≤ 0.45"><span>${IntLayer.t.zoneWallsShort}</span><strong>${wall.toFixed(1)} m²</strong></div>
+      <div class="boq-math-pill" title="n_y ≤ -0.65"><span>${IntLayer.t.zoneCeilingShort}</span><strong>${ceiling.toFixed(1)} m²</strong></div>
+      <div class="boq-math-pill" title="Σ 3D"><span>3D Σ</span><strong>${mesh.toFixed(1)} m²</strong></div>
+    </div>
+    <div class="boq-formula-box">${footer}</div>
+  `;
+}
+
+function formatZoneDisplayLabel(rawLabel?: string, id?: string): string {
+  const lbl = (rawLabel || id || "zone").trim();
+  const low = lbl.toLowerCase();
+  if (
+    lbl === "Main Scan Zone" ||
+    lbl === "Main Zone" ||
+    lbl === "Główna strefa skanu" ||
+    lbl === "Główna strefa" ||
+    lbl === "Scan Envelope" ||
+    low.startsWith("zone jan") ||
+    low.includes("poly")
+  ) {
+    return IntLayer.t.mainScanZoneLabel;
+  }
+  return lbl;
+}
+
+function formatZoneMetaLine(z: BuildingZone, _status: string): string {
+  const parts: string[] = [];
+  if (typeof z.floor_area_m2 === "number" && z.floor_area_m2 > 0) {
+    parts.push(`${IntLayer.t.zoneFloorShort} ${z.floor_area_m2.toFixed(1)} m²`);
+  }
+  if (typeof z.wall_area_m2 === "number" && z.wall_area_m2 > 0) {
+    parts.push(`${IntLayer.t.zoneWallsShort} ${z.wall_area_m2.toFixed(1)} m²`);
+  } else if (typeof z.surface_area_m2 === "number" && z.surface_area_m2 > 0) {
+    parts.push(`${z.surface_area_m2.toFixed(1)} m²`);
+  }
+  if (!parts.length) {
+    parts.push(`${z.prim_count ?? 0} ${IntLayer.t.zonePrims}`);
+  }
+  return parts.join(" · ");
+}
+
+function priorityBadgeCls(prio?: string): string {
+  switch ((prio || "").toUpperCase()) {
+    case "P1":
+      return "p1";
+    case "P2":
+      return "p2";
+    case "OK":
+      return "ok";
     default:
-      return IntLayer.t.zoneStatusUnknown;
+      return "p3";
   }
 }
 
 function renderZonesList(zones: BuildingZone[]): void {
+  activeZonesState = zones;
   const list = getEl<HTMLDivElement>("zones-list");
   if (!zones.length) {
     list.innerHTML = `<div class="measure-hint" data-i18n="zonesEmpty">${IntLayer.t.zonesEmpty}</div>`;
+    renderBoQPanel(null);
     return;
   }
 
@@ -3385,22 +3674,59 @@ function renderZonesList(zones: BuildingZone[]): void {
   list.innerHTML = zones
     .map((z) => {
       const id = z.id || "zone";
-      const label = z.label || id;
+      const label = formatZoneDisplayLabel(z.label, id);
       const status = liveStatuses.get(id) || z.status || "unknown";
       z.status = status;
-      const primCount = z.prim_count ?? 0;
+      const prio = z.priority || (status === "replace" ? "P1" : status === "repair" ? "P2" : status === "ok" ? "OK" : "P3");
       const safeId = escapeHtml(id);
       const safeLabel = escapeHtml(label);
-      return `<div class="measure-row" data-zone-id="${safeId}">
-        <div><strong>${safeLabel}</strong><div class="measure-hint" data-zone-meta="${safeId}">${translateZoneStatus(status)} · ${primCount} ${IntLayer.t.zonePrims}</div></div>
-        <select id="zone-status-${safeId}" name="zone-status-${safeId}" aria-label="${safeLabel}" data-zone-status="${safeId}" class="technical-select" style="width:auto;min-width:110px;">
+      const isHighlighted = activeHighlightedZoneId === id;
+      return `<div class="measure-row clickable${isHighlighted ? " zone-active" : ""}" data-zone-id="${safeId}" title="${escapeHtml(IntLayer.t.zoneFocusHint)}">
+        <div style="flex:1;min-width:120px;">
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:2px;">
+            <span class="prio-badge ${priorityBadgeCls(prio)}" data-zone-prio="${safeId}">${escapeHtml(prio)}</span>
+            <strong>${safeLabel}</strong>
+          </div>
+          <div class="measure-hint" style="font-size:0.74rem;margin-top:2px;" data-zone-meta="${safeId}">${escapeHtml(formatZoneMetaLine(z, status))}</div>
+        </div>
+        <select id="zone-status-${safeId}" name="zone-status-${safeId}" aria-label="${safeLabel}" data-zone-status="${safeId}" class="technical-select" style="width:auto;min-width:112px;padding:7px 10px;font-size:0.78rem;">
           <option value="unknown"${status === "unknown" ? " selected" : ""}>${IntLayer.t.zoneStatusUnknown}</option>
           <option value="ok"${status === "ok" ? " selected" : ""}>${IntLayer.t.zoneStatusOk}</option>
+          <option value="repair"${status === "repair" ? " selected" : ""}>${IntLayer.t.zoneStatusRepair}</option>
           <option value="replace"${status === "replace" ? " selected" : ""}>${IntLayer.t.zoneStatusReplace}</option>
         </select>
       </div>`;
     })
     .join("");
+
+  list.querySelectorAll<HTMLElement>("[data-zone-id]").forEach((row) => {
+    row.addEventListener("click", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === "SELECT" || target.tagName === "OPTION")) {
+        return;
+      }
+      const id = row.getAttribute("data-zone-id") || "";
+      if (!id) return;
+      if (activeHighlightedZoneId === id) {
+        activeHighlightedZoneId = "";
+        clearZoneHighlight();
+        row.classList.remove("zone-active");
+        return;
+      }
+      activeHighlightedZoneId = id;
+      list
+        .querySelectorAll<HTMLElement>("[data-zone-id]")
+        .forEach((r) => r.classList.toggle("zone-active", r === row));
+      const zone = zones.find((z) => (z.id || "zone") === id);
+      if (zone) {
+        if (activeMode !== "mesh") {
+          void switchTab("mesh").then(() => highlightZone3D(zone));
+        } else {
+          highlightZone3D(zone);
+        }
+      }
+    });
+  });
 
   list
     .querySelectorAll<HTMLSelectElement>("[data-zone-status]")
@@ -3409,16 +3735,182 @@ function renderZonesList(zones: BuildingZone[]): void {
         const id = sel.getAttribute("data-zone-status") || "";
         const nextStatus = sel.value;
         const zone = zones.find((z) => (z.id || "zone") === id);
-        if (zone) zone.status = nextStatus;
+        if (zone) {
+          zone.status = nextStatus;
+          if (activeHighlightedZoneId === id && activeMode === "mesh") {
+            highlightZone3D(zone);
+          }
+        }
         const meta = list.querySelector<HTMLElement>(
           `[data-zone-meta="${CSS.escape(id)}"]`,
         );
-        if (meta) {
-          const primCount = zone?.prim_count ?? 0;
-          meta.textContent = `${translateZoneStatus(nextStatus)} · ${primCount} ${IntLayer.t.zonePrims}`;
+        if (meta && zone) {
+          meta.textContent = formatZoneMetaLine(zone, nextStatus);
         }
+        void refreshTwinBoQ();
       });
     });
+
+  void refreshTwinBoQ();
+}
+
+function buildBoQPayload(): string {
+  const repairRate = Number(
+    (document.getElementById("boq-repair-rate") as HTMLInputElement | null)?.value || 180,
+  );
+  const replaceRate = Number(
+    (document.getElementById("boq-replace-rate") as HTMLInputElement | null)?.value || 460,
+  );
+  const areaBasis =
+    (document.getElementById("boq-basis") as HTMLSelectElement | null)?.value || "floor";
+  const twinDir = String(currentTelemetryData?.twin_dir || "");
+  const mpu = Number(currentTelemetryData?.twin_manifest?.meters_per_unit || 1);
+  return JSON.stringify({
+    asset_name: currentAbsolutePath || "building_twin",
+    twin_dir: twinDir,
+    language: IntLayer.currentLang,
+    area_basis: areaBasis,
+    repair_rate_pln_m2: repairRate > 0 ? repairRate : 180,
+    replace_rate_pln_m2: replaceRate > 0 ? replaceRate : 460,
+    meters_per_unit: mpu > 0 ? mpu : 1,
+    zones: activeZonesState,
+    annotations: getPinNotes(),
+    measurements: getMeasurements(),
+    telemetry: currentTelemetryData || null,
+  });
+}
+
+async function refreshTwinBoQ(): Promise<void> {
+  if (!activeZonesState.length) {
+    currentBoQReport = null;
+    renderBoQPanel(null);
+    return;
+  }
+  try {
+    const raw = await ComputeTwinBoQ(buildBoQPayload());
+    const rep = safeJsonParse<any>(raw);
+    if (!rep) return;
+    currentBoQReport = rep;
+    if (Array.isArray(rep.items)) {
+      for (const it of rep.items) {
+        const zid = String(it.zone_id || "");
+        const zone = activeZonesState.find((z) => (z.id || "zone") === zid);
+        if (zone) {
+          zone.priority = String(it.priority || "P3");
+          zone.priority_score = Number(it.priority_score || 0);
+          if (!zone.floor_area_m2 && typeof it.floor_area_m2 === "number") {
+            zone.floor_area_m2 = it.floor_area_m2;
+          }
+          if (!zone.wall_area_m2 && typeof it.wall_area_m2 === "number") {
+            zone.wall_area_m2 = it.wall_area_m2;
+          }
+          if (!zone.ceiling_area_m2 && typeof it.ceiling_area_m2 === "number") {
+            zone.ceiling_area_m2 = it.ceiling_area_m2;
+          }
+          if (!zone.surface_area_m2 && typeof it.surface_area_m2 === "number") {
+            zone.surface_area_m2 = it.surface_area_m2;
+          }
+          if (!zone.volume_m3 && typeof it.volume_m3 === "number") {
+            zone.volume_m3 = it.volume_m3;
+          }
+        }
+        const badge = document.querySelector<HTMLElement>(
+          `[data-zone-prio="${CSS.escape(zid)}"]`,
+        );
+        if (badge && it.priority) {
+          badge.className = `prio-badge ${priorityBadgeCls(String(it.priority))}`;
+          badge.textContent = String(it.priority);
+        }
+        const meta = document.querySelector<HTMLElement>(
+          `[data-zone-meta="${CSS.escape(zid)}"]`,
+        );
+        if (meta && zone) {
+          meta.textContent = formatZoneMetaLine(zone, zone.status || "unknown");
+        }
+      }
+    }
+    renderBoQPanel(rep);
+  } catch (e) {
+    console.warn("[Nequ3D] ComputeTwinBoQ skipped", e);
+  }
+}
+
+function renderBoQPanel(rep: any): void {
+  const badge = document.getElementById("boq-total-badge");
+  const summary = document.getElementById("boq-summary");
+  const itemsEl = document.getElementById("boq-items-list");
+  if (boqHudVisible) renderBoqHudContent(rep);
+  if (!badge || !summary || !itemsEl) return;
+
+  if (!rep || !Array.isArray(rep.items) || !rep.items.length) {
+    badge.className = "simready-badge ok";
+    badge.textContent = "0 PLN";
+    summary.innerHTML = "";
+    itemsEl.innerHTML = `<div class="measure-hint" data-i18n="zonesEmpty">${IntLayer.t.zonesEmpty}</div>`;
+    return;
+  }
+
+  const totalPln = Number(rep.estimated_total_pln || 0);
+  const p1 = Number(rep.p1_count || 0);
+  badge.className = `simready-badge ${p1 > 0 ? "warn" : "ok"}`;
+  badge.textContent = `${Math.round(totalPln).toLocaleString()} PLN`;
+
+  const activeArea = Number(rep.active_renovation_area_m2 || 0);
+  const totalBasis = Number(rep.total_basis_area_m2 || rep.total_floor_area_m2 || 0);
+  summary.innerHTML = `
+    <div class="boq-kpi-box">
+      <span class="boq-kpi-lbl">${IntLayer.t.boqActiveArea}</span>
+      <span class="boq-kpi-val">${activeArea.toFixed(1)} / ${totalBasis.toFixed(1)} m²</span>
+    </div>
+    <div class="boq-kpi-box">
+      <span class="boq-kpi-lbl">${IntLayer.t.boqTotalCost}</span>
+      <span class="boq-kpi-val">${totalPln.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} PLN</span>
+    </div>
+  `;
+
+  const pricedItems = rep.items.filter(
+    (it: any) => Number(it.estimated_cost_pln || 0) > 0,
+  );
+  itemsEl.innerHTML = pricedItems
+    .map((it: any) => {
+      const prio = String(it.priority || "P3");
+      const cost = Number(it.estimated_cost_pln || 0);
+      const basisArea = Number(it.basis_area_m2 || 0);
+      const rate = Number(it.unit_rate_pln_m2 || 0);
+      const rightLabel = `${basisArea.toFixed(1)} × ${Math.round(rate)} = ${Math.round(cost).toLocaleString()} PLN`;
+      return `<div class="boq-item-row">
+        <div class="boq-item-head">
+          <span><span class="prio-badge ${priorityBadgeCls(prio)}">${escapeHtml(prio)}</span><strong>${escapeHtml(formatZoneDisplayLabel(String(it.label || ""), String(it.zone_id || "")))}</strong></span>
+          <span style="color:var(--accent-teal);font-weight:700;white-space:nowrap;">${escapeHtml(rightLabel)}</span>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function exportTwinBoQReport(): Promise<void> {
+  const btn = getEl<HTMLButtonElement>("btn-export-boq");
+  const statusEl = getEl<HTMLDivElement>("boq-export-status");
+  if (!activeZonesState.length) return;
+  btn.disabled = true;
+  btn.innerHTML = `<span>${IntLayer.t.boqExporting}</span>`;
+  try {
+    const raw = await ExportRenovationReport(buildBoQPayload());
+    const rep = safeJsonParse<any>(raw);
+    if (rep) {
+      currentBoQReport = rep;
+      renderBoQPanel(rep);
+      const mdPath = shortenStepPath(String(rep.markdown_path || ""));
+      const csvPath = shortenStepPath(String(rep.csv_path || ""));
+      const shortSha = rep.report_sha256 ? ` · sha256 ${String(rep.report_sha256).slice(0, 10)}…` : "";
+      statusEl.textContent = `${IntLayer.t.boqExportOk}: ${mdPath} + ${csvPath}${shortSha}`;
+    }
+  } catch (e) {
+    statusEl.textContent = String(e);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<span data-i18n="boqExportBtn">${IntLayer.t.boqExportBtn}</span>`;
+  }
 }
 
 async function saveTwinAnnotations(): Promise<void> {
@@ -3431,10 +3923,15 @@ async function saveTwinAnnotations(): Promise<void> {
   const zoneSelects = Array.from(
     document.querySelectorAll<HTMLSelectElement>("[data-zone-status]"),
   );
-  const zones = zoneSelects.map((el) => ({
-    id: el.getAttribute("data-zone-status"),
-    status: el.value,
-  }));
+  const zones = zoneSelects.map((el) => {
+    const id = el.getAttribute("data-zone-status") || "";
+    const existing = activeZonesState.find((z) => (z.id || "zone") === id);
+    return {
+      ...existing,
+      id,
+      status: el.value,
+    };
+  });
   try {
     const result = await SaveTwinAnnotations(
       JSON.stringify({
@@ -3551,6 +4048,7 @@ function formatAgentToolLabel(tool: string): string {
   const map: Record<string, [string, string]> = {
     plan: ["Plan", "Plan"],
     read_manifest: ["Read manifest", "Odczyt manifestu"],
+    estimate_boq: ["BoQ & priorities", "Przedmiar BoQ"],
     process_model: ["Process model", "Przetwarzanie modelu"],
     locate_objects: ["Locate objects", "Detekcja obiektów"],
     advice: ["AI summary", "Rekomendacja AI"],
@@ -3645,9 +4143,23 @@ function appendAgentStep(raw: unknown): void {
 
   const title = pill.querySelector("strong")!;
   const meta = pill.querySelector("span:last-child")!;
+  pill.setAttribute("data-agent-status", status);
   title.textContent = formatAgentToolLabel(tool);
   meta.textContent = formatAgentStatus(status);
   pill.title = detail ? `${title.textContent}: ${detail}` : title.textContent;
+}
+
+function retranslateAgentPills(): void {
+  document
+    .querySelectorAll<HTMLDivElement>("#agent-log [data-agent-tool]")
+    .forEach((pill) => {
+      const tool = pill.getAttribute("data-agent-tool") || "";
+      const st = pill.getAttribute("data-agent-status") || "";
+      const title = pill.querySelector("strong");
+      const meta = pill.querySelector("span:last-child");
+      if (title && tool) title.textContent = formatAgentToolLabel(tool);
+      if (meta && st) meta.textContent = formatAgentStatus(st);
+    });
 }
 
 async function runRenovationAgent(): Promise<void> {
@@ -3683,7 +4195,16 @@ async function runRenovationAgent(): Promise<void> {
           : JSON.stringify(parsed.telemetry);
       currentRawTelemetry = rawTelemetry;
       currentTelemetryData = parseTelemetry(rawTelemetry);
-      renderZonesList((currentTelemetryData?.zones as BuildingZone[]) || []);
+      const nextZones = enrichZonesFromViewer(
+        getEl("viewer-usd"),
+        ((currentTelemetryData?.zones as BuildingZone[]) || []).slice(),
+        resolveTelemetryUpAxis(currentTelemetryData),
+      );
+      renderZonesList(nextZones);
+    }
+    if (parsed.boq) {
+      currentBoQReport = parsed.boq;
+      renderBoQPanel(parsed.boq);
     }
     if (parsed.advice) {
       const cleanedAdvice = stripAiPreamble(String(parsed.advice));
@@ -3733,8 +4254,14 @@ function setLanguage(lang: Language): void {
   setMeasureHint(false);
   renderMeasureList(getMeasurements());
   renderPinList(getPinNotes());
-  renderZonesList((currentTelemetryData?.zones as BuildingZone[]) || []);
+  renderZonesList(
+    activeZonesState.length
+      ? activeZonesState
+      : ((currentTelemetryData?.zones as BuildingZone[]) || []),
+  );
   renderCloudEventsTimeline();
+  retranslateAgentPills();
+  if (boqHudVisible) renderBoqHudContent(currentBoQReport);
   if (currentFaithfulness) renderFaithfulnessCard(currentFaithfulness);
   updateDimsBadge(getEl("viewer-usd") as any);
 
@@ -3897,28 +4424,11 @@ function renderTelemetryHTML(data: any): string {
 
   let html = `<div class="telemetry-grid">`;
 
-  if (data.total_vertices !== undefined) {
-    html += `
-      <div class="metric-card">
-        <span class="metric-title">${t("Vertices", "Wierzchołki")}</span>
-        <span class="metric-value highlight">${data.total_vertices.toLocaleString()}</span>
-      </div>
-    `;
-  }
   if (data.total_faces !== undefined) {
     html += `
       <div class="metric-card">
         <span class="metric-title">${t("Faces", "Wielokąty")}</span>
-        <span class="metric-value">${data.total_faces?.toLocaleString()}</span>
-      </div>
-    `;
-  }
-
-  if (data.mesh_count !== undefined) {
-    html += `
-      <div class="metric-card">
-        <span class="metric-title">${t("Meshes", "Siatki")}</span>
-        <span class="metric-value">${data.mesh_count}</span>
+        <span class="metric-value highlight">${data.total_faces?.toLocaleString()}</span>
       </div>
     `;
   }
@@ -3932,20 +4442,22 @@ function renderTelemetryHTML(data: any): string {
     `;
   }
 
-  if (data.material_count !== undefined) {
+  const floorFromZones = activeZonesState.reduce(
+    (s, z) => s + (Number(z.floor_area_m2) || 0),
+    0,
+  );
+  if (floorFromZones > 0) {
     html += `
       <div class="metric-card">
-        <span class="metric-title">${t("Materials", "Materiały")}</span>
-        <span class="metric-value">${data.material_count}</span>
+        <span class="metric-title">${t("Floor Area", "Podłoga")}</span>
+        <span class="metric-value highlight">${floorFromZones.toFixed(1)} m²</span>
       </div>
     `;
-  }
-
-  if (data.total_prim_count !== undefined) {
+  } else if (data.total_vertices !== undefined) {
     html += `
       <div class="metric-card">
-        <span class="metric-title">${t("Prims", "Obiekty (Prims)")}</span>
-        <span class="metric-value">${data.total_prim_count}</span>
+        <span class="metric-title">${t("Vertices", "Wierzchołki")}</span>
+        <span class="metric-value">${data.total_vertices.toLocaleString()}</span>
       </div>
     `;
   }
@@ -3954,12 +4466,12 @@ function renderTelemetryHTML(data: any): string {
     const rawStatus = String(data.status).toLowerCase();
     const statusLabel =
       rawStatus === "success"
-        ? t("SUCCESS", "SUKCES")
+        ? t("OK", "OK")
         : rawStatus === "error" || rawStatus === "failed"
-          ? t("ERROR", "BŁĄD")
+          ? t("ERR", "BŁĄD")
           : String(data.status).toUpperCase();
     html += `
-      <div class="metric-card" style="grid-column: span 2;">
+      <div class="metric-card">
         <span class="metric-title">${t("Status", "Status")}</span>
         <span class="metric-value" style="color: ${rawStatus === "success" ? "var(--accent-teal)" : "#e53e3e"}">${statusLabel}</span>
       </div>
@@ -3967,6 +4479,20 @@ function renderTelemetryHTML(data: any): string {
   }
 
   html += `</div>`;
+
+  const subMeta: string[] = [];
+  if (typeof data.total_vertices === "number") {
+    subMeta.push(`${data.total_vertices.toLocaleString()} ${t("verts", "wierzch.")}`);
+  }
+  if (typeof data.mesh_count === "number") {
+    subMeta.push(`${data.mesh_count} ${t("mesh", "siatk.")}`);
+  }
+  if (typeof data.total_prim_count === "number") {
+    subMeta.push(`${data.total_prim_count} prims`);
+  }
+  if (subMeta.length > 0) {
+    html += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:-4px 2px 10px;">${subMeta.join(" · ")}</div>`;
+  }
 
   if (
     data.ntc_compressed_files &&
@@ -4292,7 +4818,7 @@ function renderOtelTraceCardHTML(data: any): string {
   const shortTrace = traceId ? `${traceId.slice(0, 12)}…` : "local";
 
   return `
-    <details class="simready-card" open>
+    <details class="simready-card">
       <summary>
         <span>${IntLayer.t.otelTitle}</span>
         <span class="simready-badge ok">${shortTrace}</span>

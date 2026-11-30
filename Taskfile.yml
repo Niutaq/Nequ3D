@@ -21,10 +21,10 @@ tasks:
         platforms: [windows, linux, darwin]
 
   dev-app:
-    desc: Generates Wails bindings and starts the Wails dev server
+    desc: Generates Wails bindings (-ts) and starts the Wails dev server
     dir: nequ3d-app
     cmds:
-      - wails3 generate bindings
+      - wails3 generate bindings -ts
       - wails3 dev
 
   dev:
