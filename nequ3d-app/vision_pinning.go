@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +16,66 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// OllamaModelInfo describes a locally installed Ollama model for the UI selector.
+type OllamaModelInfo struct {
+	Name   string  `json:"name"`
+	SizeGB float64 `json:"size_gb"`
+	Vision bool    `json:"vision"`
+}
+
+// ListOllamaModels returns locally installed Ollama models (Vision models first)
+// as a JSON array so the frontend dropdown only displays actually installed models.
+func (a *App) ListOllamaModels() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost:11434/api/tags", nil)
+	if err != nil {
+		return "[]", err
+	}
+	resp, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+	if err != nil {
+		return "[]", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "[]", fmt.Errorf("ollama tags HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Models []struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "[]", err
+	}
+	out := make([]OllamaModelInfo, 0, len(payload.Models))
+	for _, m := range payload.Models {
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
+			continue
+		}
+		gb := math.Round((float64(m.Size)/1e9)*10) / 10
+		out = append(out, OllamaModelInfo{
+			Name:   name,
+			SizeGB: gb,
+			Vision: isVisionCapableModel(name),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Vision != out[j].Vision {
+			return out[i].Vision
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "[]", err
+	}
+	return string(raw), nil
+}
 
 // VisionDetection is a single 2D bounding-box detection normalized to [0, 1]
 // image space so the frontend can raycast its center onto the 3D mesh.

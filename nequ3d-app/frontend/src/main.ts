@@ -7,6 +7,7 @@ import {
   ExportRenovationReport,
   GenerateRenovationAdvice,
   GetTwinEvents,
+  ListOllamaModels,
   ProcessModel,
   SelectFile,
   DownloadFromSketchfab,
@@ -95,21 +96,17 @@ type BuildingZone = {
   bbox?: { min?: number[]; max?: number[] };
   bbox_m?: { min?: number[]; max?: number[] };
 };
-type ModelChoice =
-  | "gemma:2b"
-  | "qwen3.5:4b"
-  | "qwen2.5vl:7b"
-  | "gemma3:4b"
-  | "llama3"
-  | "mistral"
-  | "llava";
+type ModelChoice = string;
 
 function isVisionModelChoice(model: ModelChoice): boolean {
+  const m = String(model || "").trim().toLowerCase();
   return (
-    model === "qwen3.5:4b" ||
-    model === "qwen2.5vl:7b" ||
-    model === "gemma3:4b" ||
-    model === "llava"
+    m.startsWith("qwen3.5") ||
+    m.startsWith("qwen2.5vl") ||
+    m.startsWith("gemma3") ||
+    m.startsWith("llava") ||
+    m.startsWith("minicpm-v") ||
+    m.startsWith("llama3.2-vision")
   );
 }
 type TextScale = "sm" | "md" | "lg";
@@ -1720,15 +1717,13 @@ function initUI(): void {
             </div>
 
             <div class="panel-section">
-              <span class="section-label" data-i18n="modelLabel"></span>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <span class="section-label" style="margin:0;" data-i18n="modelLabel"></span>
+                <button type="button" id="btn-refresh-models" class="nav-reset-btn" title="Refresh Ollama models" style="padding:2px 7px; font-size:0.75rem;">↻</button>
+              </div>
               <select id="llm-model" name="llm-model" class="technical-select">
-                <option value="qwen3.5:4b">Qwen 3.5 4B (Vision AI)</option>
-                <option value="gemma2" data-i18n="modelFast"></option>
-                <option value="qwen2.5vl:7b">Qwen 2.5 VL 7B (Vision)</option>
-                <option value="gemma3:4b">Gemma 3 4B (Vision)</option>
-                <option value="llama3" data-i18n="modelLlama"></option>
-                <option value="llava">LLaVA (Vision AI)</option>
-                <option value="mistral" data-i18n="modelMistral"></option>
+                <option value="qwen3.5:4b">qwen3.5:4b (Vision)</option>
+                <option value="gemma:2b">gemma:2b</option>
               </select>
             </div>
 
@@ -2356,6 +2351,10 @@ function initViewerToolsUI(): void {
       void runAutoPinFromVision();
     }
   });
+  getEl<HTMLButtonElement>("btn-refresh-models").addEventListener("click", () => {
+    void refreshOllamaModelSelect();
+  });
+  void refreshOllamaModelSelect();
 
   const viewer = getEl("viewer-usd") as any;
   bindViewerTools(viewer);
@@ -5229,19 +5228,59 @@ async function runAutoPinFromVision(): Promise<void> {
   }
 }
 
-function getSelectedModel(): ModelChoice {
-  const value = getEl<HTMLSelectElement>("llm-model").value as ModelChoice;
-  if (
-    value === "qwen3.5:4b" ||
-    value === "qwen2.5vl:7b" ||
-    value === "gemma3:4b" ||
-    value === "llama3" ||
-    value === "mistral" ||
-    value === "llava"
-  ) {
-    return value;
+type OllamaModelEntry = {
+  name: string;
+  size_gb: number;
+  vision: boolean;
+};
+
+async function refreshOllamaModelSelect(): Promise<void> {
+  const select = document.getElementById("llm-model") as HTMLSelectElement | null;
+  if (!select) return;
+  const previous = select.value;
+  try {
+    const raw = await ListOllamaModels();
+    const models = JSON.parse(raw) as OllamaModelEntry[];
+    if (!Array.isArray(models) || models.length === 0) return;
+
+    const vision = models.filter((m) => m.vision);
+    const textOnly = models.filter((m) => !m.vision);
+    const fmt = (m: OllamaModelEntry) =>
+      m.size_gb > 0 ? `${m.name} (${m.size_gb.toFixed(1)} GB)` : m.name;
+
+    const groups: string[] = [];
+    if (vision.length > 0) {
+      groups.push(
+        `<optgroup label="Vision + Text">${vision
+          .map((m) => `<option value="${escapeHtml(m.name)}">${escapeHtml(fmt(m))}</option>`)
+          .join("")}</optgroup>`,
+      );
+    }
+    if (textOnly.length > 0) {
+      groups.push(
+        `<optgroup label="Text">${textOnly
+          .map((m) => `<option value="${escapeHtml(m.name)}">${escapeHtml(fmt(m))}</option>`)
+          .join("")}</optgroup>`,
+      );
+    }
+    select.innerHTML = groups.join("");
+
+    if (models.some((m) => m.name === previous)) {
+      select.value = previous;
+    } else if (vision.length > 0) {
+      select.value = vision[0].name;
+    } else {
+      select.value = models[0].name;
+    }
+  } catch {
+    /* keep static fallback options when Ollama is offline */
   }
-  return "gemma:2b";
+}
+
+function getSelectedModel(): ModelChoice {
+  const value = (getEl<HTMLSelectElement>("llm-model").value || "").trim();
+  if (!value || value === "gemma2") return "gemma:2b";
+  return value;
 }
 
 function setLanguage(lang: Language): void {
