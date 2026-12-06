@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -150,7 +151,7 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 				"language":  req.Language,
 				"telemetry": adviceTelemetry,
 			}
-			if sanitizeOllamaModel(req.Model) == "llava" && req.ImageBase64 != "" {
+			if isVisionCapableModel(sanitizeOllamaModel(req.Model)) && req.ImageBase64 != "" {
 				advicePayload["image_base64"] = req.ImageBase64
 			}
 			var ctxParts []string
@@ -158,15 +159,17 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 				var zoneSummary any = manifestSummary
 				if m, ok := manifestSummary.(map[string]any); ok {
 					zoneSummary = map[string]any{
-						"zones":                 m["zones"],
+						"zones":                 compactZonesForLLM(m["zones"]),
 						"zone_count":            m["zone_count"],
 						"prim_count":            m["prim_count"],
-						"total_surface_area_m2": m["total_surface_area_m2"],
-						"total_volume_m3":       m["total_volume_m3"],
+						"total_floor_area_m2":   roundMetric(m["total_floor_area_m2"]),
+						"total_wall_area_m2":    roundMetric(m["total_wall_area_m2"]),
+						"total_surface_area_m2": roundMetric(m["total_surface_area_m2"]),
+						"total_volume_m3":       roundMetric(m["total_volume_m3"]),
 					}
 				}
 				if rawZones, err := json.Marshal(zoneSummary); err == nil {
-					ctxParts = append(ctxParts, "Use building zones from twin_manifest when prioritizing renovation: "+string(rawZones))
+					ctxParts = append(ctxParts, "Use building zones from twin_manifest when prioritizing renovation (rounded m² only — do not invent bbox coordinates): "+string(rawZones))
 				}
 			}
 			if boqReport != nil {
@@ -403,12 +406,15 @@ func summarizeTwinFromTelemetry(telemetry string) (map[string]any, error) {
 		return nil, err
 	}
 	summary := map[string]any{
-		"zones":               tel["zones"],
-		"twin_manifest_path":  tel["twin_manifest_path"],
-		"twin_dir":            tel["twin_dir"],
+		"zones":                compactZonesForLLM(tel["zones"]),
+		"twin_manifest_path":   tel["twin_manifest_path"],
+		"twin_dir":             tel["twin_dir"],
 		"omniverse_export_dir": tel["omniverse_export_dir"],
-		"simready_ready":      tel["simready_ready"],
-		"twin_manifest":       tel["twin_manifest"],
+		"simready_ready":       tel["simready_ready"],
+		"total_floor_area_m2":  roundMetric(tel["total_floor_area_m2"]),
+		"total_wall_area_m2":   roundMetric(tel["total_wall_area_m2"]),
+		"total_surface_area_m2": roundMetric(tel["total_surface_area_m2"]),
+		"total_volume_m3":      roundMetric(tel["total_volume_m3"]),
 	}
 	if twinDir, _ := tel["twin_dir"].(string); twinDir != "" {
 		manifestPath := filepath.Join(twinDir, "twin_manifest.json")
@@ -419,10 +425,64 @@ func summarizeTwinFromTelemetry(telemetry string) (map[string]any, error) {
 				summary["prim_count"] = len(asSlice(manifest["prims"]))
 				summary["up_axis"] = manifest["up_axis"]
 				summary["meters_per_unit"] = manifest["meters_per_unit"]
+				if z := compactZonesForLLM(manifest["zones"]); len(z) > 0 {
+					summary["zones"] = z
+				}
+				summary["total_floor_area_m2"] = roundMetric(manifest["total_floor_area_m2"])
+				summary["total_wall_area_m2"] = roundMetric(manifest["total_wall_area_m2"])
+				summary["total_surface_area_m2"] = roundMetric(manifest["total_surface_area_m2"])
+				summary["total_volume_m3"] = roundMetric(manifest["total_volume_m3"])
 			}
 		}
 	}
 	return summary, nil
+}
+
+func roundMetric(v any) any {
+	switch x := v.(type) {
+	case float64:
+		return math.Round(x*100) / 100
+	case float32:
+		return math.Round(float64(x)*100) / 100
+	case int:
+		return x
+	case int64:
+		return x
+	default:
+		return v
+	}
+}
+
+func compactZonesForLLM(zones any) []map[string]any {
+	items := asSlice(zones)
+	out := make([]map[string]any, 0, len(items))
+	for _, z := range items {
+		zm, ok := z.(map[string]any)
+		if !ok {
+			continue
+		}
+		row := map[string]any{
+			"id":     zm["id"],
+			"label":  zm["label"],
+			"status": zm["status"],
+		}
+		if p, ok := zm["priority"]; ok && p != nil && p != "" {
+			row["priority"] = p
+		}
+		if pc, ok := zm["prim_count"]; ok {
+			row["prim_count"] = pc
+		}
+		for _, k := range []string{
+			"floor_area_m2", "wall_area_m2", "ceiling_area_m2",
+			"surface_area_m2", "footprint_m2", "volume_m3",
+		} {
+			if v, ok := zm[k]; ok && v != nil {
+				row[k] = roundMetric(v)
+			}
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func asSlice(v any) []any {

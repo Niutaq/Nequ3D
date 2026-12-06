@@ -2,6 +2,7 @@
 // Global base styles are loaded via /style.css in index.html
 import {
   ComputeTwinBoQ,
+  DetectViewObjectsWithVision,
   EvaluateAdviceFaithfulness,
   ExportRenovationReport,
   GenerateRenovationAdvice,
@@ -33,6 +34,7 @@ import {
   getMeasurements,
   getPinNotes,
   getSectionAxis,
+  raycastNormalizedBox,
   getSectionT,
   getToolMode,
   highlightZone3D,
@@ -42,6 +44,7 @@ import {
   reattachPinHotspots,
   removeMeasurement,
   removePinNote,
+  rotateDiagnostics90,
   setMeasureCompleteListener,
   setMeasurementsListener,
   setPendingListener,
@@ -50,8 +53,13 @@ import {
   setSectionAxis,
   setSectionEnabled,
   setSectionT,
+  setHeatmapEnabled,
+  setHeatmapRadiusM,
   setToolMode,
   setUnitScale,
+  getHeatmapRadiusM,
+  isHeatmapEnabled,
+  refreshDamageHeatmap,
   type MeasurePoint,
   type Measurement,
   type PinNote,
@@ -67,6 +75,7 @@ import {
   type ConvertedSplat,
   type SplatSource,
 } from "./splat-viewer";
+import { initFloatingPanel, initStackDragDrop } from "./panel-layout";
 Chart.register(...registerables);
 
 type ViewerMode = "mesh" | "quality" | "splat" | "hybrid";
@@ -86,7 +95,23 @@ type BuildingZone = {
   bbox?: { min?: number[]; max?: number[] };
   bbox_m?: { min?: number[]; max?: number[] };
 };
-type ModelChoice = "gemma:2b" | "llama3" | "mistral" | "llava";
+type ModelChoice =
+  | "gemma:2b"
+  | "qwen3.5:4b"
+  | "qwen2.5vl:7b"
+  | "gemma3:4b"
+  | "llama3"
+  | "mistral"
+  | "llava";
+
+function isVisionModelChoice(model: ModelChoice): boolean {
+  return (
+    model === "qwen3.5:4b" ||
+    model === "qwen2.5vl:7b" ||
+    model === "gemma3:4b" ||
+    model === "llava"
+  );
+}
 type TextScale = "sm" | "md" | "lg";
 
 type SysStats = {
@@ -300,16 +325,59 @@ style.textContent = `
     grid-area: leftpanel;
     background: var(--bg-panel);
     border-right: 1px solid var(--border-color);
-    padding: 18px 16px;
+    padding: 12px 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    overflow-y: auto;
+    gap: 12px;
+    overflow: hidden;
     min-width: 0;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
     transition: opacity 0.22s ease, filter 0.22s ease;
   }
+  .left-tab-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .left-tab-btn {
+    appearance: none;
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    border-radius: 8px;
+    padding: 8px 6px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+  .left-tab-btn:hover { border-color: var(--border-strong); color: var(--text-main); }
+  .left-tab-btn.active {
+    border-color: var(--accent-teal);
+    color: var(--accent-teal);
+    background: var(--accent-teal-dim);
+  }
+  .left-tab-panels {
+    flex: 1 1 auto;
+    min-height: 0;
+    position: relative;
+  }
+  .left-tab-panel {
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  .left-tab-panel.active { display: flex; }
 
   .viewport {
     grid-area: viewport;
@@ -323,16 +391,59 @@ style.textContent = `
     grid-area: rightpanel;
     background: var(--bg-panel);
     border-left: 1px solid var(--border-color);
-    padding: 18px 16px;
+    padding: 12px 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    overflow-y: auto;
+    gap: 12px;
+    overflow: hidden;
     min-width: 0;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
     transition: opacity 0.22s ease, filter 0.22s ease;
   }
+  .right-tab-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .right-tab-btn {
+    appearance: none;
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    border-radius: 8px;
+    padding: 8px 6px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+  .right-tab-btn:hover { border-color: var(--border-strong); color: var(--text-main); }
+  .right-tab-btn.active {
+    border-color: var(--accent-teal);
+    color: var(--accent-teal);
+    background: var(--accent-teal-dim);
+  }
+  .right-tab-panels {
+    flex: 1 1 auto;
+    min-height: 0;
+    position: relative;
+  }
+  .right-tab-panel {
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  .right-tab-panel.active { display: flex; }
 
   .telemetry-group {
     display: flex;
@@ -516,6 +627,7 @@ style.textContent = `
     transform: translateX(-50%);
     z-index: 36;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding: 8px 10px;
@@ -524,13 +636,19 @@ style.textContent = `
     backdrop-filter: blur(14px);
     border: 1px solid var(--accent-teal);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
-    min-width: 310px;
+    min-width: 320px;
+    max-width: min(420px, calc(100% - 24px));
     animation: blurReveal 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .pin-popover[hidden] { display: none; }
+  .pin-kind-row {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+  }
   .pin-popover input {
     flex: 1;
-    min-width: 170px;
+    min-width: 140px;
     background: var(--bg-surface);
     color: var(--text-main);
     border: 1px solid var(--border-strong);
@@ -541,9 +659,153 @@ style.textContent = `
     outline: none;
   }
   .pin-popover input:focus { border-color: var(--accent-teal); }
+
+  .autopin-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding-bottom: 8px;
+    border-bottom: 1px dashed var(--border-color);
+  }
+  .autopin-bar input {
+    width: 100%;
+    padding: 6px 9px;
+    font-size: 0.76rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-base);
+    color: var(--text-primary);
+    box-sizing: border-box;
+  }
+  .autopin-bar input:focus { outline: none; border-color: var(--accent-teal); }
+  .vision-box-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 25;
+    overflow: hidden;
+  }
+  .vision-box-overlay[hidden] { display: none; }
+  .vision-box {
+    position: absolute;
+    border: 2px solid var(--accent-teal);
+    background: rgba(13, 148, 136, 0.10);
+    border-radius: 4px;
+    box-sizing: border-box;
+    animation: visionBoxFade 4.5s ease forwards;
+  }
+  .vision-box.kind-repair { border-color: #f59e0b; background: rgba(245, 158, 11, 0.12); }
+  .vision-box.kind-replace { border-color: #ef4444; background: rgba(239, 68, 68, 0.12); }
+  .vision-box-label {
+    position: absolute;
+    top: -19px;
+    left: -2px;
+    padding: 1px 6px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent-teal);
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+  .vision-box.kind-repair .vision-box-label { background: #d97706; }
+  .vision-box.kind-replace .vision-box-label { background: #dc2626; }
+  .vision-box-dot {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 8px;
+    height: 8px;
+    margin: -4px 0 0 -4px;
+    border-radius: 50%;
+    background: #fff;
+    border: 2px solid var(--accent-teal);
+  }
+  @keyframes visionBoxFade {
+    0% { opacity: 0; transform: scale(0.97); }
+    8% { opacity: 1; transform: scale(1); }
+    78% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  .inspect-intro {
+    display: none; /* parked: keep viewport first, less sidebar copy */
+  }
+  .ce-item.ce-compact {
+    padding: 6px 8px;
+    gap: 2px;
+  }
+  .ce-item.ce-compact .ce-sub { display: none; }
+  .pin-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    width: 100%;
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    color: var(--text-muted);
+  }
+  .pin-kind-chip {
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    color: var(--text-main);
+    background: var(--bg-surface);
+  }
+  .pin-kind-chip.repair { border-color: rgba(245, 158, 11, 0.45); color: var(--accent-warm); }
+  .pin-kind-chip.replace { border-color: rgba(239, 68, 68, 0.4); color: #ef4444; }
+  .measure-row.pin-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .heatmap-block-compact summary {
+    list-style: none;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: var(--text-main);
+    padding-right: 34px;
+  }
+  .heatmap-block-compact summary::-webkit-details-marker { display: none; }
+  .heatmap-block-compact[open] summary { margin-bottom: 8px; }
+  .heatmap-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    line-height: 1.35;
+    letter-spacing: 0;
+    color: var(--text-main);
+    cursor: pointer;
+    user-select: none;
+  }
+  .heatmap-toggle input {
+    accent-color: var(--accent-teal);
+    width: 15px;
+    height: 15px;
+    margin-top: 2px;
+    flex-shrink: 0;
+  }
+  .heatmap-toggle span { min-width: 0; }
   #pin-list {
-    max-height: 120px;
+    max-height: 220px;
+    overflow-x: hidden;
     overflow-y: auto;
+    min-width: 0;
+    padding-right: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  #zones-list {
+    max-height: 220px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    min-width: 0;
     padding-right: 4px;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
@@ -687,32 +949,43 @@ style.textContent = `
   }
 
   .ce-list {
-    max-height: 148px;
+    max-height: 168px;
+    overflow-x: hidden;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 5px;
     padding-right: 3px;
+    min-width: 0;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
+  }
+  .ce-list > * {
+    flex: 0 0 auto;
   }
   .ce-item {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 6px 8px;
-    border-radius: 7px;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding: 9px 10px;
+    border-radius: 8px;
     background: var(--bg-surface);
     border: 1px solid var(--border-color);
-    font-size: 0.72rem;
+    font-size: 0.76rem;
+    line-height: 1.4;
+    min-width: 0;
+    overflow: hidden;
   }
   .ce-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 6px;
-    font-family: var(--font-mono);
-    font-size: 0.67rem;
+    gap: 10px;
+    font-family: var(--font-sans);
+    font-size: 0.76rem;
+    line-height: 1.35;
+    min-width: 0;
   }
   .ce-type {
     color: var(--accent-teal);
@@ -720,23 +993,37 @@ style.textContent = `
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
+    flex: 1 1 auto;
+    line-height: 1.35;
   }
   .ce-seq {
     color: var(--text-muted);
     flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    line-height: 1.35;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .ce-sub {
-    display: flex;
-    justify-content: space-between;
-    gap: 6px;
+    display: block;
     color: var(--text-muted);
     font-family: var(--font-sans);
-    font-size: 0.7rem;
+    font-size: 0.72rem;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
   }
 
-  .measure-list { display: flex; flex-direction: column; gap: 6px; }
+  .measure-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .measure-list > * { flex: 0 0 auto; }
   #measure-list {
     max-height: 152px;
+    overflow-x: hidden;
     overflow-y: auto;
     padding-right: 4px;
     scrollbar-width: thin;
@@ -744,6 +1031,7 @@ style.textContent = `
   }
   .measure-summary-bar {
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: space-between;
     font-family: var(--font-mono);
@@ -752,11 +1040,21 @@ style.textContent = `
     padding: 0 2px 2px;
   }
   .measure-row {
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 9px 12px; border-radius: 8px; background: var(--bg-panel);
+    display: flex; flex: 0 0 auto; flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-panel);
     border: 1px solid var(--border-color); font-family: var(--font-mono); font-size: 0.82rem;
-    overflow-wrap: anywhere; word-break: break-word;
+    min-width: 0; overflow: hidden; box-sizing: border-box;
     transition: border-color 0.18s ease, background 0.18s ease;
+  }
+  .measure-row .measure-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    color: var(--text-main);
   }
   .measure-row.clickable { cursor: pointer; }
   .measure-row.clickable:hover { border-color: var(--accent-teal); background: var(--bg-surface-hover); }
@@ -790,7 +1088,7 @@ style.textContent = `
   }
   .boq-rate-field input:focus { border-color: var(--accent-teal); }
   .boq-item-row {
-    display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
+    display: flex; flex: 0 0 auto; flex-direction: column; gap: 2px; padding: 6px 8px;
     border-radius: 7px; background: var(--bg-surface); border: 1px solid var(--border-color);
     font-size: 0.72rem;
   }
@@ -1050,10 +1348,24 @@ style.textContent = `
     flex-direction: column;
     gap: 8px;
     width: 226px;
+    max-width: calc(100% - 24px);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
     user-select: none;
     color: #f8fafc;
     animation: blurReveal 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .float-handle {
+    cursor: grab;
+    touch-action: none;
+  }
+  .float-handle.float-dragging,
+  .float-handle:active {
+    cursor: grabbing;
+  }
+  .nav-hud-header.float-handle {
+    margin: -2px -2px 0;
+    padding: 2px 2px 4px;
+    border-radius: 8px;
   }
   .nav-hud .nav-key {
     background: rgba(30, 41, 59, 0.92);
@@ -1075,6 +1387,7 @@ style.textContent = `
     border-radius: 10px;
     background: var(--bg-panel);
     overflow: hidden;
+    min-width: 0;
   }
   .pins-drawer summary {
     list-style: none;
@@ -1083,16 +1396,18 @@ style.textContent = `
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
+    gap: 8px;
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
     font-weight: 700;
     color: var(--accent-warm);
   }
   .pins-drawer summary::-webkit-details-marker { display: none; }
   .pins-drawer-body {
-    max-height: 124px;
+    max-height: 148px;
+    overflow-x: hidden;
     overflow-y: auto;
-    padding: 6px 8px 8px;
+    padding: 8px;
     border-top: 1px solid var(--border-color);
     display: flex;
     flex-direction: column;
@@ -1100,6 +1415,77 @@ style.textContent = `
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
   }
+  .pins-drawer-body > * {
+    flex: 0 0 auto;
+  }
+  .dnd-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+  .dnd-block {
+    position: relative;
+    flex: 0 0 auto;
+    min-width: 0;
+    border-radius: 12px;
+    padding: 12px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-panel);
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+    transition: box-shadow 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
+  }
+  .dnd-block > .section-label,
+  .dnd-block > .simready-card > summary {
+    padding-right: 34px;
+  }
+  .dnd-block > .simready-card {
+    margin-top: 0;
+    border: none;
+    background: transparent;
+    border-radius: 0;
+  }
+  .dnd-block > .simready-card summary {
+    padding-left: 0;
+    padding-right: 34px;
+  }
+  .dnd-block > .simready-checks,
+  .dnd-block > .simready-card > .simready-checks {
+    border-top-color: var(--border-color);
+  }
+  .pin-hotspot.pin-clipped {
+    opacity: 0.28;
+    filter: grayscale(0.4);
+    pointer-events: none;
+  }
+  .dnd-block.dragging {
+    opacity: 0.55;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  }
+  .dnd-block.drag-over {
+    box-shadow: inset 0 0 0 2px var(--accent-teal);
+  }
+  .dnd-handle {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    z-index: 2;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    cursor: grab;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85rem;
+    line-height: 1;
+    user-select: none;
+  }
+  .dnd-handle:active { cursor: grabbing; }
+  .dnd-handle:hover { color: var(--accent-teal); border-color: var(--accent-teal); }
   .nav-hud[hidden] { display: none; }
   .nav-hud-header {
     display: flex;
@@ -1225,6 +1611,18 @@ let activeZonesState: BuildingZone[] = [];
 let activeHighlightedZoneId = "";
 let currentBoQReport: any = null;
 
+/**
+ * BoQ UI is parked for now — diagnostics-first demos (thesis supervisor).
+ * Flip to true when ready to show costing again. Backend (boq.go) stays intact.
+ */
+const BOQ_UI_ENABLED = false;
+
+/**
+ * Locate / OWLv2 UI parked — 8 GB laptops freeze; use GPU cluster / cloud later.
+ * Flip to true when a capable locate backend is available. gRPC path stays intact.
+ */
+const LOCATE_UI_ENABLED = false;
+
 const comparisonState = {
   split: 50,
   hybridSplit: 50,
@@ -1278,60 +1676,82 @@ function initUI(): void {
       </header>
 
       <aside class="leftpanel panel-left">
-        <div class="panel-section">
-          <span class="section-label" data-i18n="dataIngestion"></span>
-          <button id="select-btn" class="technical-button primary">
-            ${Icons.folder}
-            <span data-i18n="loadAssetBtn"></span>
-          </button>
-          <div id="file-path" class="telemetry-label" style="text-transform: none; word-break: break-all;" data-i18n="noFile"></div>
-
-          <details class="ingest-details">
-            <summary data-i18n="ingestCollapse"></summary>
-            <div class="ingest-body">
-              <input type="text" id="sketchfab-url" name="sketchfab-url" autocomplete="off" data-i18n-placeholder="sketchfabUrl" placeholder="Model URL or UID" class="technical-select">
-              <input type="password" id="sketchfab-token" name="sketchfab-token" autocomplete="off" data-i18n-placeholder="sketchfabToken" placeholder="API Token" class="technical-select">
-              <button id="sketchfab-btn" class="technical-button primary">
-                <span data-i18n="loadSketchfabBtn">Pobierz i Analizuj</span>
+        <div class="left-tab-bar" role="tablist" aria-label="Left panel">
+          <button type="button" class="left-tab-btn active" role="tab" id="left-tab-run" data-left-tab="run" aria-selected="true" data-i18n="leftTabRun"></button>
+          <button type="button" class="left-tab-btn" role="tab" id="left-tab-results" data-left-tab="results" aria-selected="false" data-i18n="leftTabResults"></button>
+          <button type="button" class="left-tab-btn" role="tab" id="left-tab-audit" data-left-tab="audit" aria-selected="false" data-i18n="leftTabAudit"></button>
+        </div>
+        <div class="left-tab-panels">
+          <div class="left-tab-panel active" id="left-panel-run" role="tabpanel" data-left-panel="run">
+            <div class="panel-section">
+              <span class="section-label" data-i18n="dataIngestion"></span>
+              <button id="select-btn" class="technical-button primary">
+                ${Icons.folder}
+                <span data-i18n="loadAssetBtn"></span>
               </button>
-              <div id="sketchfab-status" class="telemetry-label" style="text-transform: none; text-align: center; word-wrap: break-word;"></div>
+              <div id="file-path" class="telemetry-label" style="text-transform: none; word-break: break-all;" data-i18n="noFile"></div>
+
+              <details class="ingest-details">
+                <summary data-i18n="ingestCollapse"></summary>
+                <div class="ingest-body">
+                  <input type="text" id="sketchfab-url" name="sketchfab-url" autocomplete="off" data-i18n-placeholder="sketchfabUrl" placeholder="Model URL or UID" class="technical-select">
+                  <input type="password" id="sketchfab-token" name="sketchfab-token" autocomplete="off" data-i18n-placeholder="sketchfabToken" placeholder="API Token" class="technical-select">
+                  <button id="sketchfab-btn" class="technical-button primary">
+                    <span data-i18n="loadSketchfabBtn">Pobierz i Analizuj</span>
+                  </button>
+                  <div id="sketchfab-status" class="telemetry-label" style="text-transform: none; text-align: center; word-wrap: break-word;"></div>
+                </div>
+              </details>
             </div>
-          </details>
-        </div>
 
-        <div class="panel-section">
-          <span class="section-label" data-i18n="neuralBitrate"></span>
-          <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="telemetry-label" data-i18n="targetBitrate"></span>
-            <span id="bpp-val" class="telemetry-value" style="font-size: 0.9rem;"></span>
+            <div class="panel-section">
+              <span class="section-label" data-i18n="neuralBitrate"></span>
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span class="telemetry-label" data-i18n="targetBitrate"></span>
+                <span id="bpp-val" class="telemetry-value" style="font-size: 0.9rem;"></span>
+              </div>
+              <input type="range" id="bpp-slider" name="bpp-slider" min="1" max="8" step="1" value="5">
+
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
+                <span class="telemetry-label" data-i18n="trainingSteps"></span>
+                <span id="steps-val" class="telemetry-value" style="font-size: 0.9rem;"></span>
+              </div>
+              <input type="range" id="steps-slider" name="steps-slider" min="50" max="1000" step="50" value="150">
+            </div>
+
+            <div class="panel-section">
+              <span class="section-label" data-i18n="modelLabel"></span>
+              <select id="llm-model" name="llm-model" class="technical-select">
+                <option value="qwen3.5:4b">Qwen 3.5 4B (Vision AI)</option>
+                <option value="gemma2" data-i18n="modelFast"></option>
+                <option value="qwen2.5vl:7b">Qwen 2.5 VL 7B (Vision)</option>
+                <option value="gemma3:4b">Gemma 3 4B (Vision)</option>
+                <option value="llama3" data-i18n="modelLlama"></option>
+                <option value="llava">LLaVA (Vision AI)</option>
+                <option value="mistral" data-i18n="modelMistral"></option>
+              </select>
+            </div>
+
+            <button id="analyze-btn" class="technical-button primary" disabled>
+              ${Icons.play}
+              <span data-i18n="btnAnalyze"></span>
+            </button>
           </div>
-          <input type="range" id="bpp-slider" name="bpp-slider" min="1" max="8" step="1" value="5">
 
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
-            <span class="telemetry-label" data-i18n="trainingSteps"></span>
-            <span id="steps-val" class="telemetry-value" style="font-size: 0.9rem;"></span>
+          <div class="left-tab-panel" id="left-panel-results" role="tabpanel" data-left-panel="results">
+            <div class="panel-section" style="flex: 1 0 auto;">
+              <span class="section-label" data-i18n="telemetryTitle"></span>
+              <div id="output" class="telemetry-table-container"></div>
+            </div>
           </div>
-          <input type="range" id="steps-slider" name="steps-slider" min="50" max="1000" step="50" value="150">
-        </div>
 
-        <div class="panel-section">
-          <span class="section-label" data-i18n="modelLabel"></span>
-          <select id="llm-model" name="llm-model" class="technical-select">
-            <option value="gemma2" data-i18n="modelFast"></option>
-            <option value="llama3" data-i18n="modelLlama"></option>
-            <option value="llava">LLaVA (Vision AI)</option>
-            <option value="mistral" data-i18n="modelMistral"></option>
-          </select>
-        </div>
-
-        <button id="analyze-btn" class="technical-button primary" disabled>
-          ${Icons.play}
-          <span data-i18n="btnAnalyze"></span>
-        </button>
-
-        <div class="panel-section" style="flex: 1 0 auto;">
-          <span class="section-label" data-i18n="telemetryTitle"></span>
-          <div id="output" class="telemetry-table-container"></div>
+          <div class="left-tab-panel" id="left-panel-audit" role="tabpanel" data-left-panel="audit">
+            <div class="panel-section" style="flex: 1 0 auto;">
+              <span class="section-label" data-i18n="auditTitle"></span>
+              <p class="measure-hint" data-i18n="auditHint" style="margin:0 0 8px;"></p>
+              <div id="audit-output" class="telemetry-table-container"></div>
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -1349,7 +1769,7 @@ function initUI(): void {
             <button id="btn-rot-z" class="view-tab" title="Rotate Z">Z</button>
             <button id="btn-top-view" class="view-tab" data-i18n="topViewBtn"></button>
           </div>
-          <div id="dims-badge" class="dims-badge" hidden>—</div>
+          <div id="dims-badge" class="dims-badge" hidden></div>
           <div id="fps-counter" class="fps-pill">0 FPS</div>
         </div>
 
@@ -1386,17 +1806,28 @@ function initUI(): void {
           <button type="button" class="tool-btn" id="btn-clear-measure" data-i18n="measureClear"></button>
           <div class="tool-sep"></div>
           <button type="button" class="tool-btn" id="btn-nav-hud" data-i18n="navToggle"></button>
-          <button type="button" class="tool-btn" id="btn-boq-hud" data-i18n="boqMathToggle"></button>
+          ${
+            BOQ_UI_ENABLED
+              ? `<button type="button" class="tool-btn" id="btn-boq-hud" data-i18n="boqMathToggle"></button>`
+              : `<!-- BoQ toolbar btn parked (BOQ_UI_ENABLED=false) -->`
+          }
         </div>
 
+        <div id="vision-box-overlay" class="vision-box-overlay" hidden></div>
+
         <div id="pin-popover" class="pin-popover" hidden>
+          <div class="pin-kind-row" id="pin-kind-row">
+            <button type="button" class="axis-chip active" data-pin-kind="note" data-i18n="pinKindNote"></button>
+            <button type="button" class="axis-chip" data-pin-kind="repair" data-i18n="pinKindRepair"></button>
+            <button type="button" class="axis-chip" data-pin-kind="replace" data-i18n="pinKindReplace"></button>
+          </div>
           <input type="text" id="pin-input" name="pin-input" autocomplete="off" data-i18n-placeholder="pinPlaceholder" placeholder="Note…" />
           <button type="button" id="btn-pin-confirm" class="nav-reset-btn" data-i18n="pinAdd"></button>
           <button type="button" id="btn-pin-cancel" class="nav-reset-btn" data-i18n="pinCancel"></button>
         </div>
 
         <div id="nav-hud" class="nav-hud" hidden>
-          <div class="nav-hud-header">
+          <div class="nav-hud-header float-handle" data-float-handle data-i18n-title="floatDrag">
             <span class="nav-hud-title" data-i18n="navTitle"></span>
             <button type="button" id="btn-nav-reset" class="nav-reset-btn" data-i18n="navReset"></button>
           </div>
@@ -1418,13 +1849,17 @@ function initUI(): void {
           <div class="nav-mouse-hint" data-i18n="navMouseHint"></div>
         </div>
 
-        <div id="boq-hud" class="boq-hud" hidden>
-          <div class="nav-hud-header">
+        ${
+          BOQ_UI_ENABLED
+            ? `<div id="boq-hud" class="boq-hud" hidden>
+          <div class="nav-hud-header float-handle" data-float-handle data-i18n-title="floatDrag">
             <span class="nav-hud-title" data-i18n="boqMathTitle"></span>
             <button type="button" id="btn-boq-hud-close" class="nav-reset-btn" data-i18n="boqMathClose"></button>
           </div>
           <div id="boq-hud-body" style="display:flex;flex-direction:column;gap:7px;"></div>
-        </div>
+        </div>`
+            : `<!-- BoQ HUD parked (BOQ_UI_ENABLED=false) -->`
+        }
 
         <div id="section-rail" class="section-rail" aria-hidden="true">
           <input type="range" id="section-slider" name="section-slider" min="0" max="100" value="50" orient="vertical" />
@@ -1441,101 +1876,175 @@ function initUI(): void {
       <div class="panel-gutter" data-gutter="right" role="separator" style="grid-column: 3; grid-row: 2; justify-self: start; z-index: 1000; width: 5px; cursor: col-resize;"></div>
 
       <aside class="rightpanel panel-right">
-        <div class="panel-section">
-          <span class="section-label" data-i18n="toolsTitle"></span>
-          <p id="measure-hint" class="measure-hint" data-i18n="measureHint"></p>
-          <div class="section-axis-row" id="section-axis-row">
-            <button type="button" class="axis-chip active" id="btn-section-off" data-i18n="sectionOff"></button>
-            <button type="button" class="axis-chip" data-axis="x">X</button>
-            <button type="button" class="axis-chip" data-axis="y">Y</button>
-            <button type="button" class="axis-chip" data-axis="z">Z</button>
-          </div>
-          <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span class="telemetry-label" data-i18n="sectionDepth"></span>
-            <span id="section-val" class="telemetry-value" style="font-size: 0.9rem;">50%</span>
-          </div>
-          <input type="range" id="section-slider-panel" name="section-slider-panel" min="0" max="100" value="50">
-          <div id="measure-list" class="measure-list"></div>
-          <div id="pin-list" class="measure-list"></div>
+        <div class="right-tab-bar" role="tablist" aria-label="Right panel">
+          <button type="button" class="right-tab-btn active" role="tab" id="right-tab-tools" data-right-tab="inspect" aria-selected="true" data-i18n="rightTabTools"></button>
+          <button type="button" class="right-tab-btn" role="tab" id="right-tab-twin" data-right-tab="evidence" aria-selected="false" data-i18n="rightTabTwin"></button>
+          <button type="button" class="right-tab-btn" role="tab" id="right-tab-agent" data-right-tab="agent" aria-selected="false" data-i18n="rightTabAgent"></button>
         </div>
+        <div class="right-tab-panels">
+          <div class="right-tab-panel active" id="right-panel-tools" role="tabpanel" data-right-panel="inspect">
+            <div class="panel-section dnd-stack" data-dnd-stack="inspect">
+              <div class="dnd-block" data-dnd-id="tools-measure" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <span class="section-label" data-i18n="toolsTitle"></span>
+                <p id="measure-hint" class="measure-hint" data-i18n="measureHint"></p>
+                <div class="section-axis-row" id="section-axis-row">
+                  <button type="button" class="axis-chip active" id="btn-section-off" data-i18n="sectionOff"></button>
+                  <button type="button" class="axis-chip" data-axis="x">X</button>
+                  <button type="button" class="axis-chip" data-axis="y">Y</button>
+                  <button type="button" class="axis-chip" data-axis="z">Z</button>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span class="telemetry-label" data-i18n="sectionDepth"></span>
+                  <span id="section-val" class="telemetry-value" style="font-size: 0.9rem;">50%</span>
+                </div>
+                <input type="range" id="section-slider-panel" name="section-slider-panel" min="0" max="100" value="50">
+                <div id="measure-list" class="measure-list"></div>
+              </div>
 
-        <div class="panel-section">
-          <span class="section-label" data-i18n="zonesTitle"></span>
-          <div id="zones-list" class="measure-list">
-            <div class="measure-hint" data-i18n="zonesEmpty"></div>
+              <div class="dnd-block" data-dnd-id="tools-pins" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <span class="section-label" data-i18n="pinsTitle"></span>
+                <div class="autopin-bar">
+                  <input type="text" id="autopin-prompt" name="autopin-prompt" autocomplete="off" data-i18n-placeholder="autoPinPlaceholder" placeholder="okno, szafa, pęknięcie..." />
+                  <button type="button" id="btn-auto-pin" class="technical-button" style="width:100%; padding:7px 10px; font-size:0.78rem;">
+                    <span data-i18n="autoPinBtn"></span>
+                  </button>
+                  <div id="autopin-status" class="measure-hint"></div>
+                </div>
+                <div id="pin-list" class="measure-list"></div>
+              </div>
+
+              <div class="dnd-block heatmap-block-compact" data-dnd-id="tools-field" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <details>
+                  <summary data-i18n="heatmapTitle"></summary>
+                  <p class="measure-hint" data-i18n="heatmapHint" style="margin:0 0 6px;"></p>
+                  <label class="heatmap-toggle" for="heatmap-toggle">
+                    <input type="checkbox" id="heatmap-toggle" name="heatmap-toggle" />
+                    <span data-i18n="heatmapToggle"></span>
+                  </label>
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px;">
+                    <span class="telemetry-label" data-i18n="heatmapRadius"></span>
+                    <span id="heatmap-radius-val" class="telemetry-value" style="font-size: 0.9rem;">0.8 m</span>
+                  </div>
+                  <input type="range" id="heatmap-radius" name="heatmap-radius" min="20" max="300" step="10" value="80">
+                </details>
+              </div>
+
+              <div class="dnd-block" data-dnd-id="twin-zones" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <span class="section-label" data-i18n="zonesTitle"></span>
+                <div id="zones-list" class="measure-list">
+                  <div class="measure-hint" data-i18n="zonesEmpty"></div>
+                </div>
+                <button id="btn-save-twin" class="technical-button" style="width:100%; margin-top:2px; padding:10px 14px;" type="button">
+                  <span data-i18n="saveTwinBtn"></span>
+                </button>
+                <div id="twin-save-status" class="measure-hint"></div>
+              </div>
+
+              ${
+                LOCATE_UI_ENABLED
+                  ? `<div class="dnd-block" data-dnd-id="twin-locate" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <details class="simready-card">
+                  <summary>
+                    <span data-i18n="locateTitle"></span>
+                    <span class="simready-badge ok">AI</span>
+                  </summary>
+                  <div class="simready-checks">
+                    <p class="measure-hint" data-i18n="locateHint" style="margin:0 0 6px;"></p>
+                    <input type="text" id="locate-prompt" name="locate-prompt" autocomplete="off" class="technical-select" style="padding:7px 10px;font-size:0.78rem;" data-i18n-placeholder="locatePrompt" placeholder="lamp, window, crack">
+                    <button id="btn-locate" class="technical-button" style="width:100%; margin-top:4px; padding:8px 12px;" type="button">
+                      <span data-i18n="locateBtn"></span>
+                    </button>
+                    <div id="locate-list" class="measure-list"></div>
+                  </div>
+                </details>
+              </div>`
+                  : `<!-- twin-locate parked (LOCATE_UI_ENABLED=false) — flip flag for GPU/cloud locate -->`
+              }
+            </div>
           </div>
-          <button id="btn-save-twin" class="technical-button" style="width:100%; margin-top:2px; padding:10px 14px;" type="button">
-            <span data-i18n="saveTwinBtn"></span>
-          </button>
-          <div id="twin-save-status" class="measure-hint"></div>
 
-          <details id="boq-drawer" class="simready-card" style="margin-top:4px;">
-            <summary>
-              <span data-i18n="boqTitle"></span>
-              <span id="boq-total-badge" class="simready-badge ok">0 PLN</span>
-            </summary>
-            <div class="simready-checks">
-              <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
-                <select id="boq-basis" name="boq-basis" aria-label="Basis" class="technical-select" style="padding:6px 10px;font-size:0.76rem;flex:1;">
-                  <option value="floor" data-i18n="boqBasisFloor"></option>
-                  <option value="walls" data-i18n="boqBasisWalls"></option>
-                  <option value="walls_ceiling" data-i18n="boqBasisInterior"></option>
-                  <option value="total_mesh" data-i18n="boqBasisMesh"></option>
-                </select>
-                <button type="button" id="btn-boq-hud-inline" class="nav-reset-btn" style="padding:5px 9px;font-size:0.72rem;" data-i18n-title="boqMathTitle" data-i18n="boqMathToggle"></button>
+          <div class="right-tab-panel" id="right-panel-twin" role="tabpanel" data-right-panel="evidence">
+            <div class="panel-section dnd-stack" data-dnd-stack="evidence">
+              ${
+                BOQ_UI_ENABLED
+                  ? `<div class="dnd-block" data-dnd-id="twin-boq" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <details id="boq-drawer" class="simready-card" open>
+                  <summary>
+                    <span data-i18n="boqTitle"></span>
+                    <span id="boq-total-badge" class="simready-badge ok">0 PLN</span>
+                  </summary>
+                  <div class="simready-checks">
+                    <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+                      <select id="boq-basis" name="boq-basis" aria-label="Basis" class="technical-select" style="padding:6px 10px;font-size:0.76rem;flex:1;">
+                        <option value="floor" data-i18n="boqBasisFloor"></option>
+                        <option value="walls" data-i18n="boqBasisWalls"></option>
+                        <option value="walls_ceiling" data-i18n="boqBasisInterior"></option>
+                        <option value="total_mesh" data-i18n="boqBasisMesh"></option>
+                      </select>
+                      <button type="button" id="btn-boq-hud-inline" class="nav-reset-btn" style="padding:5px 9px;font-size:0.72rem;" data-i18n-title="boqMathTitle" data-i18n="boqMathToggle"></button>
+                    </div>
+                    <div id="boq-summary" class="boq-kpi-grid"></div>
+                    <div class="boq-rates-row">
+                      <div class="boq-rate-field">
+                        <label for="boq-repair-rate" data-i18n="boqRepairRate"></label>
+                        <input type="number" id="boq-repair-rate" name="boq-repair-rate" min="10" max="5000" step="10" value="180" />
+                      </div>
+                      <div class="boq-rate-field">
+                        <label for="boq-replace-rate" data-i18n="boqReplaceRate"></label>
+                        <input type="number" id="boq-replace-rate" name="boq-replace-rate" min="10" max="10000" step="10" value="460" />
+                      </div>
+                    </div>
+                    <div id="boq-items-list" class="ce-list" style="max-height:160px;"></div>
+                    <button id="btn-export-boq" class="technical-button" style="width:100%; margin-top:4px; padding:8px 12px;" type="button">
+                      <span data-i18n="boqExportBtn"></span>
+                    </button>
+                    <div id="boq-export-status" class="measure-hint" style="font-size:0.72rem;"></div>
+                  </div>
+                </details>
+              </div>`
+                  : `<!-- twin-boq drawer parked (BOQ_UI_ENABLED=false) -->`
+              }
+
+              <div class="dnd-block" data-dnd-id="twin-events" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <details id="ce-drawer" class="simready-card" open>
+                  <summary>
+                    <span data-i18n="ceTitle"></span>
+                    <span id="ce-count-badge" class="simready-badge ok">0</span>
+                  </summary>
+                  <div class="simready-checks">
+                    <div id="ce-timeline-list" class="ce-list"></div>
+                  </div>
+                </details>
               </div>
-              <div id="boq-summary" class="boq-kpi-grid"></div>
-              <div class="boq-rates-row">
-                <div class="boq-rate-field">
-                  <label for="boq-repair-rate" data-i18n="boqRepairRate"></label>
-                  <input type="number" id="boq-repair-rate" name="boq-repair-rate" min="10" max="5000" step="10" value="180" />
-                </div>
-                <div class="boq-rate-field">
-                  <label for="boq-replace-rate" data-i18n="boqReplaceRate"></label>
-                  <input type="number" id="boq-replace-rate" name="boq-replace-rate" min="10" max="10000" step="10" value="460" />
-                </div>
+
+              <div class="dnd-block" data-dnd-id="twin-export" draggable="false">
+                <button type="button" class="dnd-handle" data-dnd-handle title="Drag" aria-label="Drag">⋮⋮</button>
+                <button id="btn-export-pack" class="technical-button" style="width:100%; padding:10px 14px;" type="button">
+                  <span data-i18n="exportPackBtn"></span>
+                </button>
+                <div id="export-pack-status" class="measure-hint"></div>
               </div>
-              <div id="boq-items-list" class="ce-list" style="max-height:130px;"></div>
-              <button id="btn-export-boq" class="technical-button" style="width:100%; margin-top:4px; padding:8px 12px;" type="button">
-                <span data-i18n="boqExportBtn"></span>
+            </div>
+          </div>
+
+          <div class="right-tab-panel" id="right-panel-agent" role="tabpanel" data-right-panel="agent">
+            <div class="panel-section" style="flex: 1 0 auto; display: flex; flex-direction: column;">
+              <span class="section-label" data-i18n="aiTitle"></span>
+              <button id="btn-agent" class="technical-button" style="width:100%; margin-bottom:4px;" type="button">
+                <span data-i18n="agentBtn"></span>
               </button>
-              <div id="boq-export-status" class="measure-hint" style="font-size:0.72rem;"></div>
+              <div id="agent-log" class="measure-list"></div>
+              <div id="ai-output"></div>
+              <div id="ai-faithfulness"></div>
             </div>
-          </details>
-
-          <details id="ce-drawer" class="simready-card" style="margin-top:4px;">
-            <summary>
-              <span data-i18n="ceTitle"></span>
-              <span id="ce-count-badge" class="simready-badge ok">0</span>
-            </summary>
-            <div class="simready-checks">
-              <div id="ce-timeline-list" class="ce-list"></div>
-            </div>
-          </details>
-
-          <details class="simready-card" style="margin-top:4px;">
-            <summary>
-              <span data-i18n="locateTitle"></span>
-              <span class="simready-badge ok">AI</span>
-            </summary>
-            <div class="simready-checks">
-              <input type="text" id="locate-prompt" name="locate-prompt" autocomplete="off" class="technical-select" style="padding:7px 10px;font-size:0.78rem;" data-i18n-placeholder="locatePrompt" placeholder="crack, moisture, window">
-              <button id="btn-locate" class="technical-button" style="width:100%; margin-top:4px; padding:8px 12px;" type="button">
-                <span data-i18n="locateBtn"></span>
-              </button>
-              <div id="locate-list" class="measure-list"></div>
-            </div>
-          </details>
-        </div>
-
-        <div class="panel-section" style="flex: 1 0 auto; display: flex; flex-direction: column;">
-          <span class="section-label" data-i18n="aiTitle"></span>
-          <button id="btn-agent" class="technical-button" style="width:100%; margin-bottom:4px;" type="button">
-            <span data-i18n="agentBtn"></span>
-          </button>
-          <div id="agent-log" class="measure-list"></div>
-          <div id="ai-output"></div>
-          <div id="ai-faithfulness"></div>
+          </div>
         </div>
       </aside>
     </div>
@@ -1553,6 +2062,11 @@ function initUI(): void {
   initViewerToolsUI();
   initNavHud();
   initCollapsiblePanels();
+  initLeftPanelTabs();
+  initRightPanelTabs();
+  initHeatmapControls();
+  initPanelDragDrop();
+  initFloatingOverlays();
   initResizablePanels();
   initComparisonResize();
   guardModelViewerArBug();
@@ -1798,7 +2312,7 @@ function initViewerToolsUI(): void {
     }
     const text = pinInput.value.trim();
     if (text) {
-      addPinNote(pendingPinPoint, text, "note");
+      addPinNote(pendingPinPoint, text, pendingPinKind);
     }
     pendingPinPoint = null;
     pinInput.value = "";
@@ -1810,6 +2324,17 @@ function initViewerToolsUI(): void {
     pinInput.value = "";
     pinPopover.hidden = true;
   };
+  getEl("pin-kind-row")
+    .querySelectorAll<HTMLButtonElement>("[data-pin-kind]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const kind = btn.dataset.pinKind || "note";
+        pendingPinKind = kind;
+        getEl("pin-kind-row")
+          .querySelectorAll<HTMLButtonElement>("[data-pin-kind]")
+          .forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
   getEl<HTMLButtonElement>("btn-pin-confirm").addEventListener("click", commitPin);
   getEl<HTMLButtonElement>("btn-pin-cancel").addEventListener("click", cancelPin);
   pinInput.addEventListener("keydown", (e) => {
@@ -1822,12 +2347,26 @@ function initViewerToolsUI(): void {
     }
   });
 
+  getEl<HTMLButtonElement>("btn-auto-pin").addEventListener("click", () => {
+    void runAutoPinFromVision();
+  });
+  getEl<HTMLInputElement>("autopin-prompt").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void runAutoPinFromVision();
+    }
+  });
+
   const viewer = getEl("viewer-usd") as any;
   bindViewerTools(viewer);
   viewer.addEventListener("load", () => {
     reattachPinHotspots();
     updateDimsBadge(viewer);
     if (isSectionEnabled()) applySectionPlane();
+    if (isHeatmapEnabled()) {
+      // Wait a frame so materials/textures settle before vertex color paint.
+      window.requestAnimationFrame(() => refreshDamageHeatmap());
+    }
     const enriched = enrichZonesFromViewer(
       viewer,
       activeZonesState,
@@ -2044,12 +2583,19 @@ function initNavHud(): void {
 }
 
 let pendingPinPoint: MeasurePoint | null = null;
+let pendingPinKind = "note";
 let topViewActive = false;
 
 function openPinPopover(point: MeasurePoint): void {
   pendingPinPoint = point;
+  pendingPinKind = "note";
   const popover = getEl<HTMLDivElement>("pin-popover");
   const input = getEl<HTMLInputElement>("pin-input");
+  getEl("pin-kind-row")
+    .querySelectorAll<HTMLButtonElement>("[data-pin-kind]")
+    .forEach((b) =>
+      b.classList.toggle("active", b.dataset.pinKind === "note"),
+    );
   popover.hidden = false;
   input.value = "";
   window.setTimeout(() => input.focus(), 10);
@@ -2097,36 +2643,61 @@ function restorePinsForCurrentAsset(): void {
   clearPinNotes();
 }
 
+function pinKindLabel(kind: string): string {
+  const k = String(kind || "note").toLowerCase();
+  if (k === "repair") return IntLayer.t.pinKindRepair;
+  if (k === "replace") return IntLayer.t.pinKindReplace;
+  return IntLayer.t.pinKindNote;
+}
+
+function formatPinTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function latestAnnotationSaveTime(): string {
+  for (const ev of twinCloudEvents) {
+    const t = String(ev?.type || "").toLowerCase();
+    if (t.includes("annotations.saved") && typeof ev.time === "string") {
+      return formatPinTime(ev.time);
+    }
+  }
+  return "";
+}
+
 function renderPinList(items: PinNote[]): void {
   const list = getEl<HTMLDivElement>("pin-list");
   if (!items.length) {
-    list.innerHTML = "";
+    list.innerHTML = `<div class="measure-hint" data-i18n="pinsEmpty">${IntLayer.t.pinsEmpty}</div>`;
     return;
   }
-  const title =
-    IntLayer.currentLang === "pl"
-      ? `Notatki 3D (${items.length})`
-      : `3D Notes (${items.length})`;
   const delTitle = IntLayer.currentLang === "pl" ? "Usuń notatkę" : "Delete note";
-  const wasOpen = Boolean(list.querySelector<HTMLDetailsElement>(".pins-drawer")?.open);
+  const savedAt = latestAnnotationSaveTime();
+  const evidenceLabel = savedAt
+    ? `${IntLayer.t.pinEvidenceSaved} ${savedAt}`
+    : IntLayer.t.pinEvidenceLocal;
 
   const rows = items
-    .map(
-      (p) => `
-      <div class="measure-row">
-        <span style="color:var(--accent-warm);font-weight:700;">P${p.id}</span>
-        <span style="flex:1;font-family:var(--font-sans);font-size:0.78rem;color:var(--text-main);">${escapeHtml(p.text)}</span>
+    .map((p) => {
+      const kind = String(p.kind || "note").toLowerCase();
+      const created = formatPinTime(p.createdAt);
+      return `
+      <div class="measure-row pin-row">
+        <span style="color:var(--accent-warm);font-weight:700;flex-shrink:0;">P${p.id}</span>
+        <span class="measure-text" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
         <button type="button" class="measure-del-btn" data-pin-del="${p.id}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
-      </div>`,
-    )
+        <div class="pin-meta">
+          <span class="pin-kind-chip ${escapeHtml(kind)}">${escapeHtml(pinKindLabel(kind))}</span>
+          ${created ? `<span>${escapeHtml(created)}</span>` : ""}
+          <span title="${escapeHtml(evidenceLabel)}">${escapeHtml(evidenceLabel)}</span>
+        </div>
+      </div>`;
+    })
     .join("");
 
-  list.innerHTML = `
-    <details class="pins-drawer"${wasOpen || items.length <= 3 ? " open" : ""}>
-      <summary><span>${title}</span><span style="opacity:0.7;">▾</span></summary>
-      <div class="pins-drawer-body">${rows}</div>
-    </details>
-  `;
+  list.innerHTML = rows;
 
   list.querySelectorAll<HTMLButtonElement>("[data-pin-del]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2134,8 +2705,7 @@ function renderPinList(items: PinNote[]): void {
       if (Number.isFinite(id)) removePinNote(id);
     });
   });
-  const body = list.querySelector<HTMLElement>(".pins-drawer-body");
-  if (body) body.scrollTop = body.scrollHeight;
+  list.scrollTop = list.scrollHeight;
 }
 
 function escapeHtml(text: string): string {
@@ -2291,6 +2861,14 @@ function updateViewerOrientations(): void {
     if (v && v.orientation !== orientation) v.orientation = orientation;
   });
   autoSplatCache = null;
+  // Orientation can drop / desync annotation overlays — reattach after the transform settles.
+  window.requestAnimationFrame(() => {
+    reattachPinHotspots();
+    if (isSectionEnabled()) applySectionPlane();
+    if (isHeatmapEnabled()) refreshDamageHeatmap();
+    const mesh = getEl<any>("viewer-usd");
+    if (mesh) updateDimsBadge(mesh);
+  });
 }
 
 function attachEventListeners(): void {
@@ -2351,29 +2929,42 @@ function attachEventListeners(): void {
   getEl<HTMLButtonElement>("btn-save-twin").addEventListener("click", () => {
     void saveTwinAnnotations();
   });
-  getEl<HTMLButtonElement>("btn-export-boq").addEventListener("click", () => {
-    void exportTwinBoQReport();
-  });
-  getEl<HTMLInputElement>("boq-repair-rate").addEventListener("change", () => {
-    void refreshTwinBoQ();
-  });
-  getEl<HTMLInputElement>("boq-replace-rate").addEventListener("change", () => {
-    void refreshTwinBoQ();
-  });
-  getEl<HTMLSelectElement>("boq-basis").addEventListener("change", () => {
-    void refreshTwinBoQ();
-  });
-  getEl<HTMLButtonElement>("btn-boq-hud").addEventListener("click", () => {
-    setBoqHudVisible(!boqHudVisible);
-  });
-  getEl<HTMLButtonElement>("btn-boq-hud-inline").addEventListener("click", () => {
-    setBoqHudVisible(!boqHudVisible);
-  });
-  getEl<HTMLButtonElement>("btn-boq-hud-close").addEventListener("click", () => {
-    setBoqHudVisible(false);
-  });
-  getEl<HTMLButtonElement>("btn-locate").addEventListener("click", () => {
-    void runLocateFromViewer();
+  if (BOQ_UI_ENABLED) {
+    getEl<HTMLButtonElement>("btn-export-boq").addEventListener("click", () => {
+      void exportTwinBoQReport();
+    });
+    getEl<HTMLInputElement>("boq-repair-rate").addEventListener("change", () => {
+      void refreshTwinBoQ();
+    });
+    getEl<HTMLInputElement>("boq-replace-rate").addEventListener("change", () => {
+      void refreshTwinBoQ();
+    });
+    getEl<HTMLSelectElement>("boq-basis").addEventListener("change", () => {
+      void refreshTwinBoQ();
+    });
+    getEl<HTMLButtonElement>("btn-boq-hud").addEventListener("click", () => {
+      setBoqHudVisible(!boqHudVisible);
+    });
+    getEl<HTMLButtonElement>("btn-boq-hud-inline").addEventListener(
+      "click",
+      () => {
+        setBoqHudVisible(!boqHudVisible);
+      },
+    );
+    getEl<HTMLButtonElement>("btn-boq-hud-close").addEventListener(
+      "click",
+      () => {
+        setBoqHudVisible(false);
+      },
+    );
+  }
+  if (LOCATE_UI_ENABLED) {
+    getEl<HTMLButtonElement>("btn-locate").addEventListener("click", () => {
+      void runLocateFromViewer();
+    });
+  }
+  getEl<HTMLButtonElement>("btn-export-pack").addEventListener("click", () => {
+    void exportEvidencePack();
   });
   getEl<HTMLButtonElement>("btn-agent").addEventListener("click", () => {
     void runRenovationAgent();
@@ -2402,14 +2993,17 @@ function attachEventListeners(): void {
   });
 
   getEl<HTMLButtonElement>("btn-rot-x").addEventListener("click", () => {
+    rotateDiagnostics90("x");
     rotX = (rotX + 90) % 360;
     updateViewerOrientations();
   });
   getEl<HTMLButtonElement>("btn-rot-y").addEventListener("click", () => {
+    rotateDiagnostics90("y");
     rotY = (rotY + 90) % 360;
     updateViewerOrientations();
   });
   getEl<HTMLButtonElement>("btn-rot-z").addEventListener("click", () => {
+    rotateDiagnostics90("z");
     rotZ = (rotZ + 90) % 360;
     updateViewerOrientations();
   });
@@ -2532,6 +3126,111 @@ function updateCollapseButtonTitles(): void {
   rightBtn.setAttribute("aria-label", rightBtn.title);
 }
 
+function initSidePanelTabs(
+  tabAttr: "left" | "right",
+  defaultTab: string,
+): void {
+  const buttons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(`[data-${tabAttr}-tab]`),
+  );
+  const panels = Array.from(
+    document.querySelectorAll<HTMLElement>(`[data-${tabAttr}-panel]`),
+  );
+  if (!buttons.length || !panels.length) return;
+
+  const tabKey = tabAttr === "left" ? "leftTab" : "rightTab";
+  const panelKey = tabAttr === "left" ? "leftPanel" : "rightPanel";
+
+  const activate = (tab: string) => {
+    for (const btn of buttons) {
+      const on = (btn.dataset as Record<string, string | undefined>)[tabKey] === tab;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    for (const panel of panels) {
+      const on =
+        (panel.dataset as Record<string, string | undefined>)[panelKey] === tab;
+      panel.classList.toggle("active", on);
+    }
+  };
+
+  for (const btn of buttons) {
+    btn.addEventListener("click", () => {
+      const tab =
+        (btn.dataset as Record<string, string | undefined>)[tabKey] || defaultTab;
+      activate(tab);
+    });
+  }
+  activate(defaultTab);
+}
+
+function initLeftPanelTabs(): void {
+  initSidePanelTabs("left", "run");
+}
+
+function initHeatmapControls(): void {
+  const toggle = document.getElementById(
+    "heatmap-toggle",
+  ) as HTMLInputElement | null;
+  const radius = document.getElementById(
+    "heatmap-radius",
+  ) as HTMLInputElement | null;
+  const radiusVal = document.getElementById("heatmap-radius-val");
+  if (!toggle || !radius) return;
+
+  let radiusTimer = 0;
+  const syncLabel = () => {
+    const m = Number(radius.value) / 100;
+    if (radiusVal) radiusVal.textContent = `${m.toFixed(1)} m`;
+  };
+
+  toggle.checked = isHeatmapEnabled();
+  radius.value = String(Math.round(getHeatmapRadiusM() * 100));
+  syncLabel();
+
+  toggle.addEventListener("change", () => {
+    setHeatmapEnabled(toggle.checked);
+  });
+  radius.addEventListener("input", () => {
+    syncLabel();
+    window.clearTimeout(radiusTimer);
+    radiusTimer = window.setTimeout(() => {
+      setHeatmapRadiusM(Number(radius.value) / 100);
+    }, 180);
+  });
+}
+
+function initPanelDragDrop(): void {
+  initStackDragDrop({ dndHandle: IntLayer.t.dndHandle });
+}
+
+function initFloatingOverlays(): void {
+  const navHud = document.getElementById("nav-hud");
+  if (navHud) initFloatingPanel(navHud, "nav-hud");
+  if (BOQ_UI_ENABLED) {
+    const boqHud = document.getElementById("boq-hud");
+    if (boqHud) initFloatingPanel(boqHud, "boq-hud");
+  }
+}
+
+function initRightPanelTabs(): void {
+  initSidePanelTabs("right", "inspect");
+}
+
+function setLeftPanelTab(tab: "run" | "results" | "audit"): void {
+  const btn = document.querySelector<HTMLButtonElement>(
+    `[data-left-tab="${tab}"]`,
+  );
+  btn?.click();
+}
+
+function paintTelemetryPanels(data: any): void {
+  const results = document.getElementById("output");
+  const audit = document.getElementById("audit-output");
+  if (results) results.innerHTML = renderTelemetryResultsHTML(data);
+  if (audit) audit.innerHTML = renderTelemetryAuditHTML(data);
+}
+
 function initCollapsiblePanels(): void {
   const workspace = document.querySelector<HTMLDivElement>(".workspace");
   if (!workspace) return;
@@ -2649,7 +3348,6 @@ async function runAnalysis(): Promise<void> {
   if (!currentAbsolutePath) return;
 
   const analyzeBtn = getEl<HTMLButtonElement>("analyze-btn");
-  const outputPre = getEl<HTMLElement>("output");
   const processTimer = getEl<HTMLDivElement>("process-timer");
 
   switchTab("mesh");
@@ -2680,13 +3378,18 @@ async function runAnalysis(): Promise<void> {
       currentSplatPath = String(parsedJson.environment_splat_path);
       autoSplatCache = null;
     }
-    outputPre.innerHTML = renderTelemetryHTML(parsedJson);
+    paintTelemetryPanels(parsedJson);
     initTelemetryCharts(parsedJson);
+    setLeftPanelTab("results");
     analyzeBtn.innerHTML = '<span data-i18n="btnAnalyzeSuccess"></span>';
     IntLayer.translateAll(analyzeBtn);
     await runAdvice(result, parsedJson);
   } catch (error) {
-    outputPre.innerHTML = `<div style="color: red;">${IntLayer.t.errorFailed}: ${String(error)}</div>`;
+    const outputPre = document.getElementById("output");
+    if (outputPre) {
+      outputPre.innerHTML = `<div style="color: red;">${IntLayer.t.errorFailed}: ${String(error)}</div>`;
+    }
+    setLeftPanelTab("results");
     analyzeBtn.innerHTML = '<span data-i18n="btnAnalyzeFailed"></span>';
     IntLayer.translateAll(analyzeBtn);
   } finally {
@@ -2733,13 +3436,14 @@ async function hydrateViewers(telemetry: PipelineTelemetry): Promise<void> {
       "load",
       async () => {
         if (viewerUSD.src !== meshUrl) return; // Prevent race conditions
-        const material = viewerUSD.model?.materials[0];
-        if (material) {
-          material.pbrMetallicRoughness.setBaseColorFactor([1, 1, 1, 1]);
-
-          // Load original texture for the MESH tab
-          const originalPath =
-            telemetry.ntc_compressed_files?.[0]?.original_path;
+        const materials = viewerUSD.model?.materials ?? [];
+        for (const mat of materials) {
+          mat.pbrMetallicRoughness.setBaseColorFactor([1, 1, 1, 1]);
+        }
+        const material = materials[0];
+        if (material && !material.pbrMetallicRoughness.baseColorTexture?.texture) {
+          // Fallback only if GLB did not embed a baseColor texture (never bind a normal/roughness map)
+          const originalPath = findPrimaryColorAsset(telemetry)?.original_path;
           if (originalPath) {
             try {
               const hostPath = toHostPath(originalPath);
@@ -2910,6 +3614,36 @@ function syncHybridLayout(): void {
 async function resolveSplatSource(
   viewerUSD: HTMLElement & { src?: string },
 ): Promise<SplatSource | null> {
+  // Prefer anisotropic mesh→2DGS conversion (sharp surfels + texture colors).
+  // Core's isotropic .splat is only a fallback / export artifact — using it first
+  // made the 3DGS tab look soft and "blobby" even when a good mesh was available.
+  const meshSrc = viewerUSD.src || "";
+  if (meshSrc) {
+    if (
+      autoSplatCache &&
+      autoSplatCache.meshSrc === meshSrc &&
+      autoSplatCache.splat.buffer.byteLength > 0
+    ) {
+      return {
+        kind: "buffer",
+        buffer: autoSplatCache.splat.buffer,
+        radius: autoSplatCache.splat.radius,
+        center: autoSplatCache.splat.center,
+      };
+    }
+
+    const converted = await convertViewerMeshToSplatBuffer(viewerUSD, 980000);
+    if (converted) {
+      autoSplatCache = { meshSrc, splat: converted };
+      return {
+        kind: "buffer",
+        buffer: converted.buffer,
+        radius: converted.radius,
+        center: converted.center,
+      };
+    }
+  }
+
   if (currentSplatPath) {
     return {
       kind: "url",
@@ -2917,31 +3651,7 @@ async function resolveSplatSource(
       ext: getExt(currentSplatPath),
     };
   }
-  const meshSrc = viewerUSD.src || "";
-  if (!meshSrc) return null;
-
-  if (
-    autoSplatCache &&
-    autoSplatCache.meshSrc === meshSrc &&
-    autoSplatCache.splat.buffer.byteLength > 0
-  ) {
-    return {
-      kind: "buffer",
-      buffer: autoSplatCache.splat.buffer,
-      radius: autoSplatCache.splat.radius,
-      center: autoSplatCache.splat.center,
-    };
-  }
-
-  const converted = await convertViewerMeshToSplatBuffer(viewerUSD, 950000);
-  if (!converted) return null;
-  autoSplatCache = { meshSrc, splat: converted };
-  return {
-    kind: "buffer",
-    buffer: converted.buffer,
-    radius: converted.radius,
-    center: converted.center,
-  };
+  return null;
 }
 
 function showSplatFallback(placeholder: HTMLDivElement, text: string): void {
@@ -2955,20 +3665,26 @@ async function hydrateHybridMeshMaterial(
 ): Promise<void> {
   const apply = async () => {
     if (meshViewer.src !== meshSrc) return;
-    const material = meshViewer.model?.materials?.[0];
+    const materials = meshViewer.model?.materials ?? [];
+    for (const mat of materials) {
+      mat.pbrMetallicRoughness.setBaseColorFactor([1, 1, 1, 1]);
+    }
+    const material = materials[0];
     if (!material) return;
-    material.pbrMetallicRoughness.setBaseColorFactor([1, 1, 1, 1]);
-    const originalPath =
-      currentTelemetryData?.ntc_compressed_files?.[0]?.original_path;
-    if (originalPath) {
-      try {
-        const texUrl = localFileUrl(toHostPath(originalPath));
-        const texture = await meshViewer.createTexture(texUrl);
-        if (meshViewer.src === meshSrc) {
-          material.pbrMetallicRoughness.baseColorTexture.setTexture(texture);
+    if (!material.pbrMetallicRoughness.baseColorTexture?.texture) {
+      const originalPath = currentTelemetryData
+        ? findPrimaryColorAsset(currentTelemetryData)?.original_path
+        : undefined;
+      if (originalPath) {
+        try {
+          const texUrl = localFileUrl(toHostPath(originalPath));
+          const texture = await meshViewer.createTexture(texUrl);
+          if (meshViewer.src === meshSrc) {
+            material.pbrMetallicRoughness.baseColorTexture.setTexture(texture);
+          }
+        } catch (e) {
+          console.warn("[Nequ3D] Failed to apply texture to HYBRID mesh", e);
         }
-      } catch (e) {
-        console.warn("[Nequ3D] Failed to apply texture to HYBRID mesh", e);
       }
     }
   };
@@ -3258,7 +3974,7 @@ async function runAdvice(
   const selectedModel = getSelectedModel();
 
   let debugHtml = "";
-  if (selectedModel === "llava") {
+  if (isVisionModelChoice(selectedModel)) {
     // Wait slightly to ensure the model-viewer has fully rendered the new mesh
     await new Promise((resolve) => setTimeout(resolve, 800));
     try {
@@ -3498,7 +4214,83 @@ function resolveMeshPath(telemetry: PipelineTelemetry): string {
   return "";
 }
 
+const NON_COLOR_TEXTURE_TOKENS = new Set([
+  "normal",
+  "normals",
+  "nrm",
+  "norm",
+  "bump",
+  "rough",
+  "roughness",
+  "metal",
+  "metallic",
+  "metalness",
+  "ao",
+  "occlusion",
+  "ambientocclusion",
+  "emissive",
+  "emission",
+  "opacity",
+  "alpha",
+  "disp",
+  "displacement",
+  "height",
+  "specular",
+  "spec",
+  "orm",
+  "arm",
+  "mra",
+]);
+
+const COLOR_TEXTURE_TOKENS = new Set([
+  "diffuse",
+  "diffusecolor",
+  "basecolor",
+  "albedo",
+  "color",
+  "col",
+  "bc",
+]);
+
+function texturePathTokens(path: string | undefined): string[] {
+  if (!path) return [];
+  const base = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "";
+  return base
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function findPrimaryColorAsset(telemetry: PipelineTelemetry): NtcAsset | null {
+  const assets = telemetry.ntc_compressed_files;
+  if (!Array.isArray(assets)) return null;
+  const valid = assets.filter(
+    (asset) =>
+      Boolean(asset.original_path) &&
+      !asset.error &&
+      !String(asset.status || "")
+        .toLowerCase()
+        .includes("skipped"),
+  );
+  if (valid.length === 0) return null;
+
+  const isNonColor = (a: NtcAsset) =>
+    texturePathTokens(a.original_path).some((t) =>
+      NON_COLOR_TEXTURE_TOKENS.has(t),
+    );
+  const isExplicitColor = (a: NtcAsset) =>
+    texturePathTokens(a.original_path).some((t) => COLOR_TEXTURE_TOKENS.has(t));
+
+  return (
+    valid.find((a) => !isNonColor(a) && isExplicitColor(a)) ||
+    valid.find((a) => !isNonColor(a)) ||
+    null
+  );
+}
+
 function findQualityAsset(telemetry: PipelineTelemetry): NtcAsset | null {
+  const colorAsset = findPrimaryColorAsset(telemetry);
+  if (colorAsset) return colorAsset;
   const assets = telemetry.ntc_compressed_files;
   if (!Array.isArray(assets)) return null;
   return (
@@ -3568,6 +4360,10 @@ function isSupportedAsset(path: string): boolean {
 let boqHudVisible = false;
 
 function setBoqHudVisible(visible: boolean): void {
+  if (!BOQ_UI_ENABLED) {
+    boqHudVisible = false;
+    return;
+  }
   boqHudVisible = visible;
   const hud = document.getElementById("boq-hud");
   const btn = document.getElementById("btn-boq-hud");
@@ -3637,7 +4433,7 @@ function formatZoneMetaLine(z: BuildingZone, _status: string): string {
   if (!parts.length) {
     parts.push(`${z.prim_count ?? 0} ${IntLayer.t.zonePrims}`);
   }
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 function priorityBadgeCls(prio?: string): string {
@@ -3781,6 +4577,8 @@ function buildBoQPayload(): string {
 }
 
 async function refreshTwinBoQ(): Promise<void> {
+  // Parked with UI — keep call sites; no-op until BOQ_UI_ENABLED.
+  if (!BOQ_UI_ENABLED) return;
   if (!activeZonesState.length) {
     currentBoQReport = null;
     renderBoQPanel(null);
@@ -3889,6 +4687,7 @@ function renderBoQPanel(rep: any): void {
 }
 
 async function exportTwinBoQReport(): Promise<void> {
+  if (!BOQ_UI_ENABLED) return;
   const btn = getEl<HTMLButtonElement>("btn-export-boq");
   const statusEl = getEl<HTMLDivElement>("boq-export-status");
   if (!activeZonesState.length) return;
@@ -3902,7 +4701,7 @@ async function exportTwinBoQReport(): Promise<void> {
       renderBoQPanel(rep);
       const mdPath = shortenStepPath(String(rep.markdown_path || ""));
       const csvPath = shortenStepPath(String(rep.csv_path || ""));
-      const shortSha = rep.report_sha256 ? ` · sha256 ${String(rep.report_sha256).slice(0, 10)}…` : "";
+      const shortSha = rep.report_sha256 ? `  sha256 ${String(rep.report_sha256).slice(0, 10)}…` : "";
       statusEl.textContent = `${IntLayer.t.boqExportOk}: ${mdPath} + ${csvPath}${shortSha}`;
     }
   } catch (e) {
@@ -3950,57 +4749,89 @@ async function saveTwinAnnotations(): Promise<void> {
     const path =
       parsed?.twin_manifest_path ||
       String(currentTelemetryData?.twin_manifest_path || twinDir);
-    const hash = parsed?.sha256 ? ` · sha256 ${parsed.sha256.slice(0, 12)}…` : "";
+    const hash = parsed?.sha256 ? `  sha256 ${parsed.sha256.slice(0, 12)}…` : "";
     status.innerHTML = `<span data-i18n="saveTwinOk">${IntLayer.t.saveTwinOk}</span>: ${escapeHtml(path)}${escapeHtml(hash)}`;
+    void refreshTwinEventsTimeline();
+    renderPinList(getPinNotes());
   } catch (e) {
     status.innerHTML = `<span data-i18n="saveTwinFail">${IntLayer.t.saveTwinFail}</span>: ${escapeHtml(String(e))}`;
   }
 }
 
 async function captureViewerImage(): Promise<string> {
-  const viewerId = activeMode === "quality" ? "viewer-ntc" : "viewer-usd";
+  const viewerId =
+    activeMode === "quality"
+      ? "viewer-ntc"
+      : activeMode === "hybrid"
+        ? "viewer-hybrid-mesh"
+        : "viewer-usd";
   const viewer = getEl<any>(viewerId);
   if (viewer && typeof viewer.toBlob === "function") {
-    const blob = await viewer.toBlob();
-    if (blob) {
-      return await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(String(reader.result || ""));
-        reader.readAsDataURL(blob);
-      });
+    try {
+      const blob = await viewer.toBlob();
+      if (blob && blob.size > 256) {
+        return await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(String(reader.result || ""));
+          reader.readAsDataURL(blob);
+        });
+      }
+    } catch {
+      /* fall through to canvas */
     }
   }
   if (viewer?.shadowRoot) {
     const canvas = viewer.shadowRoot.querySelector("canvas") as
       | HTMLCanvasElement
       | null;
-    if (canvas) return canvas.toDataURL("image/jpeg", 0.85);
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
+      return canvas.toDataURL("image/jpeg", 0.85);
+    }
   }
   return "";
 }
 
 async function runLocateFromViewer(): Promise<void> {
+  if (!LOCATE_UI_ENABLED) return;
   const list = getEl<HTMLDivElement>("locate-list");
-  list.innerHTML = `<div class="measure-hint">${IntLayer.t.locateRunning}</div>`;
+  const btn = getEl<HTMLButtonElement>("btn-locate");
+  btn.disabled = true;
+  list.innerHTML = `<div class="measure-hint">${IntLayer.t.locateRunning}</div>
+    <div class="measure-hint" style="margin-top:4px;">${IntLayer.t.locateGpuWarn}</div>`;
   try {
+    if (activeMode === "splat") {
+      throw new Error(
+        IntLayer.currentLang === "pl"
+          ? "Lokalizacja działa na widoku Siatka / Hybryda (nie czysty 3DGS)."
+          : "Locate works on Mesh / Hybrid view (not pure 3DGS).",
+      );
+    }
     const image = await captureViewerImage();
     if (!image) throw new Error("viewer snapshot unavailable");
     const prompt =
-      getEl<HTMLInputElement>("locate-prompt").value ||
-      "damaged wall, crack, moisture stain, window, door";
+      getEl<HTMLInputElement>("locate-prompt").value.trim() || "lamp";
     const raw = await LocateObjects(image, prompt);
     lastDetections = JSON.parse(raw);
-    const detections =
-      (lastDetections as { detections?: Array<Record<string, unknown>> })
-        ?.detections || [];
+    const payload = lastDetections as {
+      detections?: Array<Record<string, unknown>>;
+      message?: string;
+    };
+    const detections = payload?.detections || [];
+    const apiMsg = String(payload?.message || "").trim();
     if (!detections.length) {
-      list.innerHTML = `<div class="measure-hint" data-i18n="locateEmpty">${IntLayer.t.locateEmpty}</div>`;
+      list.innerHTML = `<div class="measure-hint">${IntLayer.t.locateEmpty}</div>
+        <div class="measure-hint" style="margin-top:4px;">${escapeHtml(
+          apiMsg ||
+            (IntLayer.currentLang === "pl"
+              ? "Spróbuj: lamp / window (EN) i wyraźny widok siatki."
+              : "Try: lamp / window and a clear mesh view."),
+        )}</div>`;
       return;
     }
     list.innerHTML = detections
       .map(
         (d) =>
-          `<div class="measure-row"><strong>${String(d.label || "obj")}</strong><span>${Number(d.confidence || 0).toFixed(2)}</span></div>`,
+          `<div class="measure-row"><strong>${escapeHtml(String(d.label || "obj"))}</strong><span>${Number(d.confidence || 0).toFixed(2)}</span></div>`,
       )
       .join("");
   } catch (e) {
@@ -4014,10 +4845,12 @@ async function runLocateFromViewer(): Promise<void> {
     err.style.color = "var(--danger, #c44)";
     err.textContent = locateDown
       ? IntLayer.currentLang === "pl"
-        ? "Usługa detekcji LocateAnything (:8000) nie jest uruchomiona. Uruchom skrypt z flagą -WithLocate."
-        : "LocateAnything detection service (:8000) is not running. Start with -WithLocate."
+        ? "Usługa LocateAnything (:8000) nie działa. Uruchom: task run-all-locate"
+        : "LocateAnything (:8000) is down. Start: task run-all-locate"
       : msg;
     list.appendChild(err);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -4109,7 +4942,7 @@ function appendAgentStep(raw: unknown): void {
     step = { detail: String(raw) };
   }
   const tool = step.tool?.trim() || "step";
-  const status = step.status?.trim() || "—";
+  const status = step.status?.trim() || "…";
   let detail = formatAgentDetail(shortenStepPath(step.detail || ""));
   if (detail.length > 180) detail = `${detail.slice(0, 177)}…`;
 
@@ -4169,9 +5002,12 @@ async function runRenovationAgent(): Promise<void> {
   btn.innerHTML = `<span>${IntLayer.t.agentRunning}</span>`;
   try {
     const selectedModel = getSelectedModel();
-    const locatePrompt = getEl<HTMLInputElement>("locate-prompt").value.trim();
+    const locatePrompt = LOCATE_UI_ENABLED
+      ? (document.getElementById("locate-prompt") as HTMLInputElement | null)
+          ?.value.trim() || ""
+      : "";
     const image =
-      selectedModel === "llava" || locatePrompt.length > 0
+      isVisionModelChoice(selectedModel) || locatePrompt.length > 0
         ? await captureViewerImage()
         : "";
     const result = await RunRenovationAgent(
@@ -4238,10 +5074,173 @@ async function runRenovationAgent(): Promise<void> {
   }
 }
 
+type VisionBoxDetection = {
+  label: string;
+  kind: "note" | "repair" | "replace";
+  confidence: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cx: number;
+  cy: number;
+};
+
+let visionOverlayTimer: number | null = null;
+
+function showVisionBoxOverlay(detections: VisionBoxDetection[]): void {
+  const overlay = document.getElementById("vision-box-overlay");
+  if (!overlay) return;
+  if (visionOverlayTimer !== null) {
+    window.clearTimeout(visionOverlayTimer);
+    visionOverlayTimer = null;
+  }
+  if (!detections.length) {
+    overlay.innerHTML = "";
+    overlay.hidden = true;
+    return;
+  }
+  overlay.innerHTML = detections
+    .map((d) => {
+      const left = (d.x1 * 100).toFixed(2);
+      const top = (d.y1 * 100).toFixed(2);
+      const width = Math.max((d.x2 - d.x1) * 100, 1.5).toFixed(2);
+      const height = Math.max((d.y2 - d.y1) * 100, 1.5).toFixed(2);
+      const cls =
+        d.kind === "replace"
+          ? "vision-box kind-replace"
+          : d.kind === "repair"
+            ? "vision-box kind-repair"
+            : "vision-box";
+      return `<div class="${cls}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%;">
+        <span class="vision-box-label">${escapeHtml(d.label)}</span>
+        <span class="vision-box-dot"></span>
+      </div>`;
+    })
+    .join("");
+  overlay.hidden = false;
+  visionOverlayTimer = window.setTimeout(() => {
+    overlay.hidden = true;
+    overlay.innerHTML = "";
+    visionOverlayTimer = null;
+  }, 4600);
+}
+
+async function downscaleDataUrl(
+  dataUrl: string,
+  maxWidth = 1024,
+): Promise<string> {
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.width <= maxWidth || img.width === 0) {
+        resolve(dataUrl);
+        return;
+      }
+      const scale = maxWidth / img.width;
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * scale);
+      c.height = Math.round(img.height * scale);
+      const ctx = c.getContext("2d");
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+async function runAutoPinFromVision(): Promise<void> {
+  const btn = getEl<HTMLButtonElement>("btn-auto-pin");
+  const status = getEl<HTMLDivElement>("autopin-status");
+  const promptInput = getEl<HTMLInputElement>("autopin-prompt");
+  const viewerUSD = getEl<any>("viewer-usd");
+
+  if (!viewerUSD?.src) {
+    status.textContent = IntLayer.t.autoPinNoModel;
+    return;
+  }
+  if (activeMode !== "mesh") {
+    switchTab("mesh");
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  btn.disabled = true;
+  status.textContent = IntLayer.t.autoPinRunning;
+  try {
+    const rawImage = await captureViewerImage();
+    if (!rawImage) {
+      throw new Error(IntLayer.t.autoPinNoMesh);
+    }
+    const image = await downscaleDataUrl(rawImage, 1024);
+    const prompt = promptInput.value.trim();
+    const raw = await DetectViewObjectsWithVision(
+      image,
+      prompt,
+      getSelectedModel(),
+      IntLayer.currentLang,
+    );
+    const parsed = JSON.parse(raw) as {
+      model?: string;
+      detections?: VisionBoxDetection[];
+      message?: string;
+    };
+    const detections = parsed.detections || [];
+    const modelLabel = parsed.model || getSelectedModel();
+    if (!detections.length) {
+      showVisionBoxOverlay([]);
+      status.textContent = `${modelLabel}: ${IntLayer.t.autoPinEmpty}`;
+      return;
+    }
+
+    showVisionBoxOverlay(detections);
+
+    let placed = 0;
+    let missed = 0;
+    for (const det of detections) {
+      const hit = raycastNormalizedBox(det.x1, det.y1, det.x2, det.y2);
+      if (hit) {
+        addPinNote(hit, `[AI] ${det.label}`, det.kind || "note");
+        placed++;
+      } else {
+        missed++;
+      }
+    }
+
+    if (IntLayer.currentLang === "pl") {
+      status.textContent =
+        missed > 0
+          ? `${modelLabel}: dodano ${placed} pinezek 3D (${missed} poza siatką)`
+          : `${modelLabel}: dodano ${placed} pinezek 3D`;
+    } else {
+      status.textContent =
+        missed > 0
+          ? `${modelLabel}: placed ${placed} 3D pins (${missed} missed mesh)`
+          : `${modelLabel}: placed ${placed} 3D pins`;
+    }
+  } catch (err) {
+    status.textContent = String(err);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function getSelectedModel(): ModelChoice {
   const value = getEl<HTMLSelectElement>("llm-model").value as ModelChoice;
-  if (value === "llama3" || value === "mistral" || value === "llava")
+  if (
+    value === "qwen3.5:4b" ||
+    value === "qwen2.5vl:7b" ||
+    value === "gemma3:4b" ||
+    value === "llama3" ||
+    value === "mistral" ||
+    value === "llava"
+  ) {
     return value;
+  }
   return "gemma:2b";
 }
 
@@ -4267,8 +5266,7 @@ function setLanguage(lang: Language): void {
 
   // Re-render telemetry immediately in new language
   if (currentTelemetryData) {
-    const outputPre = getEl<HTMLElement>("output");
-    outputPre.innerHTML = renderTelemetryHTML(currentTelemetryData);
+    paintTelemetryPanels(currentTelemetryData);
     initTelemetryCharts(currentTelemetryData);
   }
 
@@ -4416,10 +5414,9 @@ function clamp(value: number, min: number, max: number): number {
 
 initUI();
 
-function renderTelemetryHTML(data: any): string {
+function renderTelemetryResultsHTML(data: any): string {
   if (!data || typeof data !== "object") return String(data);
   const lang = IntLayer.currentLang || "en";
-
   const t = (en: string, pl: string) => (lang === "pl" ? pl : en);
 
   let html = `<div class="telemetry-grid">`;
@@ -4427,7 +5424,7 @@ function renderTelemetryHTML(data: any): string {
   if (data.total_faces !== undefined) {
     html += `
       <div class="metric-card">
-        <span class="metric-title">${t("Faces", "Wielokąty")}</span>
+        <span class="metric-title">${t("Polygons", "Wielokąty")}</span>
         <span class="metric-value highlight">${data.total_faces?.toLocaleString()}</span>
       </div>
     `;
@@ -4449,7 +5446,7 @@ function renderTelemetryHTML(data: any): string {
   if (floorFromZones > 0) {
     html += `
       <div class="metric-card">
-        <span class="metric-title">${t("Floor Area", "Podłoga")}</span>
+        <span class="metric-title">${t("Floor", "Podłoga")}</span>
         <span class="metric-value highlight">${floorFromZones.toFixed(1)} m²</span>
       </div>
     `;
@@ -4482,16 +5479,20 @@ function renderTelemetryHTML(data: any): string {
 
   const subMeta: string[] = [];
   if (typeof data.total_vertices === "number") {
-    subMeta.push(`${data.total_vertices.toLocaleString()} ${t("verts", "wierzch.")}`);
+    subMeta.push(
+      `${data.total_vertices.toLocaleString()} ${t("vertices", "wierzchołków")}`,
+    );
   }
   if (typeof data.mesh_count === "number") {
-    subMeta.push(`${data.mesh_count} ${t("mesh", "siatk.")}`);
+    subMeta.push(`${data.mesh_count} ${t("meshes", "siatki")}`);
   }
   if (typeof data.total_prim_count === "number") {
-    subMeta.push(`${data.total_prim_count} prims`);
+    subMeta.push(
+      `${data.total_prim_count} ${t("parts", "elementów")}`,
+    );
   }
   if (subMeta.length > 0) {
-    html += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:-4px 2px 10px;">${subMeta.join(" · ")}</div>`;
+    html += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:-4px 2px 10px;">${subMeta.join(", ")}</div>`;
   }
 
   if (
@@ -4539,42 +5540,47 @@ function renderTelemetryHTML(data: any): string {
 
     html += `
       <div class="chart-container">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-           <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">${t("VRAM Optimization", "Optymalizacja VRAM")}</span>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+           <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">${t("Texture savings", "Oszczędność tekstur")}</span>
            <span style="font-family: var(--font-mono); font-size: 1rem; color: var(--accent-teal); font-weight: 800;">-${avgReduction.toFixed(1)}%</span>
         </div>
-        <div class="chart-canvas-wrapper" style="height: 180px;">
+        <div class="chart-canvas-wrapper" style="height: 120px;">
           <canvas id="vramChart"></canvas>
         </div>
-        <div style="margin-top: 20px; display: flex; justify-content: space-around; font-family: var(--font-mono);">
+        <div style="margin-top: 12px; display: flex; justify-content: space-around; font-family: var(--font-mono);">
           <div style="text-align: center;">
             <span style="color: var(--text-muted); font-size: 0.7rem; display: block; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">${t("Saved", "Zaoszczędzono")}</span>
-            <span style="font-weight: 800; font-size: 1.2rem; color: var(--accent-teal);">${savedTotal.toFixed(2)} MB</span>
+            <span style="font-weight: 800; font-size: 1.1rem; color: var(--accent-teal);">${savedTotal.toFixed(2)} MB</span>
           </div>
           <div style="text-align: center;">
             <span style="color: var(--text-muted); font-size: 0.7rem; display: block; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px;">${t("Time", "Czas")}</span>
-            <span style="font-weight: 800; font-size: 1.2rem; color: var(--text-main);">${totalTime.toFixed(2)}s</span>
+            <span style="font-weight: 800; font-size: 1.1rem; color: var(--text-main);">${totalTime.toFixed(2)}s</span>
           </div>
         </div>
         <div class="quality-metrics-row">
           <div class="quality-pill">
-            <span class="q-lbl">PSNR</span>
-            <span id="ntc-psnr-val" class="q-val" style="color:${psnrColor};">${psnrNum !== null ? `${psnrNum.toFixed(2)} dB` : "…"}</span>
+            <span class="q-lbl">${IntLayer.t.metricPsnr}</span>
+            <span id="ntc-psnr-val" class="q-val" style="color:${psnrColor};" title="Peak Signal-to-Noise Ratio">${psnrNum !== null ? `${psnrNum.toFixed(1)} dB` : "…"}</span>
           </div>
           <div class="quality-pill">
-            <span class="q-lbl">SSIM</span>
-            <span id="ntc-ssim-val" class="q-val" style="color:${ssimColor};">${ssimNum !== null ? ssimNum.toFixed(4) : "…"}</span>
+            <span class="q-lbl">${IntLayer.t.metricSsim}</span>
+            <span id="ntc-ssim-val" class="q-val" style="color:${ssimColor};" title="Structural Similarity Index">${ssimNum !== null ? ssimNum.toFixed(3) : "…"}</span>
           </div>
         </div>
       </div>
     `;
   }
 
-  html += renderSimReadyCardHTML(data);
-  html += renderProvenanceCardHTML(data);
-  html += renderOtelTraceCardHTML(data);
-
   return html;
+}
+
+function renderTelemetryAuditHTML(data: any): string {
+  if (!data || typeof data !== "object") return "";
+  return (
+    renderSimReadyCardHTML(data) +
+    renderProvenanceCardHTML(data) +
+    renderOtelTraceCardHTML(data)
+  );
 }
 
 async function refreshTwinEventsTimeline(): Promise<void> {
@@ -4599,9 +5605,11 @@ function renderCloudEventsTimeline(): void {
     list.innerHTML = `<div class="measure-hint" data-i18n="ceEmpty">${IntLayer.t.ceEmpty}</div>`;
     return;
   }
+  const isPl = IntLayer.currentLang === "pl";
   list.innerHTML = twinCloudEvents
     .map((ev) => {
-      const shortType = String(ev.type || "").replace(/^io\.nequ3d\.twin\./, "");
+      const rawType = String(ev.type || "").replace(/^io\.nequ3d\.twin\./, "");
+      const shortType = humanizeTwinEventType(rawType, isPl);
       const seq = ev.streamseq ? `#${ev.streamseq}` : "";
       let hhmmss = "";
       if (typeof ev.time === "string") {
@@ -4615,18 +5623,115 @@ function renderCloudEventsTimeline(): void {
         }
       }
       const subj = escapeHtml(String(ev.subject || "twin"));
-      return `<div class="ce-item">
+      return `<div class="ce-item ce-compact" title="${subj}">
         <div class="ce-head">
           <span class="ce-type" title="${escapeHtml(String(ev.type || ""))}">${escapeHtml(shortType)}</span>
-          <span class="ce-seq">${escapeHtml(seq)} · ${escapeHtml(hhmmss)}</span>
+          <span class="ce-seq"><span>${escapeHtml(seq)}</span><span>${escapeHtml(hhmmss)}</span></span>
         </div>
-        <div class="ce-sub">
-          <span>${subj}</span>
-          <span>CloudEvents 1.0</span>
-        </div>
+        <div class="ce-sub" title="${subj}">${subj}</div>
       </div>`;
     })
     .join("");
+}
+
+async function exportEvidencePack(): Promise<void> {
+  const status = document.getElementById("export-pack-status");
+  const btn = document.getElementById("btn-export-pack") as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  if (status) status.textContent = "…";
+  try {
+    const pins = getPinNotes();
+    const measures = getMeasurements();
+    let snapshot = "";
+    try {
+      snapshot = await captureViewerImage();
+    } catch {
+      snapshot = "";
+    }
+    const pack = {
+      schema: "nequ3d.evidence_pack.v1",
+      exported_at: new Date().toISOString(),
+      asset: currentAbsolutePath || currentTelemetryData?.asset_name || "",
+      pins,
+      measurements: measures,
+      zones: activeZonesState,
+      events: twinCloudEvents.slice(0, 40),
+      snapshot_jpeg_data_url: snapshot || null,
+    };
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const jsonName = `nequ3d-evidence-${stamp}.json`;
+    const mdName = `nequ3d-evidence-${stamp}.md`;
+    const md = [
+      `# Nequ3D evidence pack`,
+      ``,
+      `- Exported: ${pack.exported_at}`,
+      `- Asset: ${pack.asset || "n/a"}`,
+      `- Pins: ${pins.length}`,
+      `- Measurements: ${measures.length}`,
+      `- Zones: ${activeZonesState.length}`,
+      `- Events: ${Math.min(twinCloudEvents.length, 40)}`,
+      ``,
+      `## Pins`,
+      ...pins.map(
+        (p) =>
+          `- P${p.id} [${p.kind || "note"}] ${p.text}${p.createdAt ? ` (${p.createdAt})` : ""}`,
+      ),
+      ``,
+      `## Measurements`,
+      ...measures.map(
+        (m) => `- #${m.id} ${formatDistance(m.distance)}`,
+      ),
+      ``,
+    ].join("\n");
+
+    downloadTextFile(jsonName, JSON.stringify(pack, null, 2), "application/json");
+    downloadTextFile(mdName, md, "text/markdown");
+    if (snapshot?.startsWith("data:image")) {
+      downloadDataUrl(`nequ3d-evidence-${stamp}.jpg`, snapshot);
+    }
+    if (status) status.textContent = IntLayer.t.exportPackOk;
+    renderPinList(getPinNotes());
+  } catch (e) {
+    if (status) {
+      status.textContent = `${IntLayer.t.exportPackFail}: ${String(e)}`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function downloadTextFile(filename: string, text: string, mime: string): void {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function downloadDataUrl(filename: string, dataUrl: string): void {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = filename;
+  a.click();
+}
+
+function humanizeTwinEventType(raw: string, isPl: boolean): string {
+  const key = raw.toLowerCase();
+  const map: Record<string, [string, string]> = {
+    "advice.evaluated": ["Advice scored", "Ocena rady"],
+    "pipeline.completed": ["Scan processed", "Skan przetworzony"],
+    "annotations.saved": ["Notes saved", "Notatki zapisane"],
+    "boq.exported": ["BoQ exported", "Przedmiar wyeksportowany"],
+    "agent.finished": ["Agent finished", "Agent zakończył"],
+    "locate.completed": ["Detection done", "Detekcja gotowa"],
+  };
+  for (const [k, labels] of Object.entries(map)) {
+    if (key.includes(k) || key === k) return isPl ? labels[1] : labels[0];
+  }
+  const cleaned = raw.replace(/[._]/g, " ").trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : raw;
 }
 
 function renderFaithfulnessCard(rep: any): void {
@@ -4637,10 +5742,10 @@ function renderFaithfulnessCard(rep: any): void {
   const badgeCls = verdict === "faithful" ? "ok" : "warn";
   const badgeText =
     verdict === "faithful"
-      ? `${pct}% · ${IntLayer.t.faithFaithful}`
+      ? `${pct}%  ${IntLayer.t.faithFaithful}`
       : verdict === "warning"
-        ? `${pct}% · ${IntLayer.t.faithWarning}`
-        : `${pct}% · ${IntLayer.t.faithHallucinated}`;
+        ? `${pct}%  ${IntLayer.t.faithWarning}`
+        : `${pct}%  ${IntLayer.t.faithHallucinated}`;
 
   const checks: Array<{ passed?: boolean; label?: string; detail?: string }> =
     Array.isArray(rep.checks) ? rep.checks : [];
@@ -4703,7 +5808,7 @@ function renderProvenanceCardHTML(data: any): string {
         </div>
         <div class="simready-row info">
           <span class="sr-icon">•</span>
-          <span>ORAS OCI: <code>${escapeHtml(artifactType)}</code></span>
+          <span>${isPl ? "Typ artefaktu ORAS OCI" : "ORAS OCI artifact"}: <code>${escapeHtml(artifactType)}</code></span>
         </div>
         ${
           targetDir
@@ -4718,7 +5823,7 @@ function renderProvenanceCardHTML(data: any): string {
 }
 
 function formatMs(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (!Number.isFinite(ms) || ms < 0) return "…";
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
   return `${ms.toFixed(1)} ms`;
 }
@@ -4738,7 +5843,10 @@ function renderOtelTraceCardHTML(data: any): string {
   const isPl = IntLayer.currentLang === "pl";
   const stages: Array<{ label: string; ms: number }> = [];
   if (typeof edge.sha256_ms === "number") {
-    stages.push({ label: "Edge SHA-256", ms: edge.sha256_ms });
+    stages.push({
+      label: isPl ? "Suma SHA-256 (edge)" : "Edge SHA-256",
+      ms: edge.sha256_ms,
+    });
   }
   if (typeof edge.minio_upload_ms === "number") {
     stages.push({
@@ -4760,7 +5868,7 @@ function renderOtelTraceCardHTML(data: any): string {
   }
   if (typeof core.ntc_ms === "number") {
     stages.push({
-      label: "NVIDIA RTX NTC",
+      label: isPl ? "Kompresja NVIDIA RTX NTC" : "NVIDIA RTX NTC",
       ms: core.ntc_ms,
     });
   }
@@ -4772,13 +5880,13 @@ function renderOtelTraceCardHTML(data: any): string {
   }
   if (typeof core.splat_3dgs_ms === "number") {
     stages.push({
-      label: "3DGS Surfel Proxy",
+      label: isPl ? "Proxy surfeli 3DGS" : "3DGS surfel proxy",
       ms: core.splat_3dgs_ms,
     });
   }
   if (typeof core.twin_simready_ms === "number") {
     stages.push({
-      label: "Twin + SimReady",
+      label: isPl ? "Bliźniak + SimReady" : "Twin + SimReady",
       ms: core.twin_simready_ms,
     });
   }
@@ -4845,6 +5953,68 @@ function renderOtelTraceCardHTML(data: any): string {
   `;
 }
 
+function localizeSimReadyCheck(
+  check: { id: string; ok: boolean; detail: string },
+  manifest:
+    | {
+        up_axis?: string;
+        meters_per_unit?: number;
+        prim_count?: number;
+        zone_count?: number;
+      }
+    | undefined,
+  isPl: boolean,
+): string {
+  const id = String(check.id || "");
+  const up = String(manifest?.up_axis || "").toUpperCase() || (isPl ? "brak" : "missing");
+  const mpu = manifest?.meters_per_unit ?? "?";
+  const primCount = Number(manifest?.prim_count ?? 0);
+  const zoneCount = Number(manifest?.zone_count ?? 0);
+
+  // Prefer structured id → UI language. Fall back to backend detail only if unknown.
+  switch (id) {
+    case "up_axis":
+      return isPl
+        ? `Oś pionowa sceny: ${up} (oczekiwane Y lub Z)`
+        : `Scene up-axis: ${up} (Y or Z expected)`;
+    case "meters_per_unit":
+      return isPl
+        ? `Skala sceny: ${mpu} m na jednostkę`
+        : `Scene scale: ${mpu} meters per unit`;
+    case "mesh_prims":
+      return isPl
+        ? `Obiekty siatki w manifeście: ${primCount || extractLeadingInt(check.detail)}`
+        : `Mesh objects in manifest: ${primCount || extractLeadingInt(check.detail)}`;
+    case "zones":
+      return isPl
+        ? `Strefy budynku: ${zoneCount || extractLeadingInt(check.detail)}`
+        : `Building zones: ${zoneCount || extractLeadingInt(check.detail)}`;
+    case "bbox_coverage":
+      return isPl
+        ? `Obiekty bez bbox: ${extractLeadingInt(check.detail)}`
+        : `Meshes missing bbox: ${extractLeadingInt(check.detail)}`;
+    case "colliders":
+      return isPl
+        ? "Brak schematów kolizji UsdPhysics (typowe dla Reality Scan)"
+        : "No UsdPhysics collision schemas (expected for Reality Scan meshes)";
+    case "semantic_labels":
+      return isPl
+        ? "Status remontu stref głównie nieznany do zapisu adnotacji"
+        : "Zone renovation status mostly unknown until annotations are saved";
+    case "integrity_hash":
+      return isPl
+        ? "SHA-256 sceny USD zapisany w manifeście"
+        : "Working USD SHA-256 recorded in twin manifest";
+    default:
+      return check.detail || id;
+  }
+}
+
+function extractLeadingInt(text: string): number {
+  const m = String(text || "").match(/-?\d+/);
+  return m ? Number(m[0]) : 0;
+}
+
 function renderSimReadyCardHTML(data: any): string {
   const manifest = data?.twin_manifest as
     | {
@@ -4877,41 +6047,31 @@ function renderSimReadyCardHTML(data: any): string {
           {
             id: "up_axis",
             ok: ["Y", "Z"].includes(String(manifest?.up_axis || "").toUpperCase()),
-            detail: isPl
-              ? `Oś pionowa upAxis = ${manifest?.up_axis || "brak"}`
-              : `Stage upAxis = ${manifest?.up_axis || "missing"}`,
+            detail: "",
             severity: "warn",
           },
           {
             id: "meters_per_unit",
             ok: Number(manifest?.meters_per_unit || 0) > 0,
-            detail: isPl
-              ? `Skala metersPerUnit = ${manifest?.meters_per_unit ?? "?"}`
-              : `metersPerUnit = ${manifest?.meters_per_unit ?? "?"}`,
+            detail: "",
             severity: "warn",
           },
           {
             id: "mesh_prims",
             ok: Number(manifest?.prim_count || 0) > 0,
-            detail: isPl
-              ? `Obiekty siatki w manifeście: ${manifest?.prim_count ?? 0}`
-              : `Mesh prims in manifest: ${manifest?.prim_count ?? 0}`,
+            detail: "",
             severity: "error",
           },
           {
             id: "zones",
             ok: Number(manifest?.zone_count || 0) > 0,
-            detail: isPl
-              ? `Wykryte strefy budynku: ${manifest?.zone_count ?? 0}`
-              : `Building zones inferred: ${manifest?.zone_count ?? 0}`,
+            detail: "",
             severity: "info",
           },
           {
             id: "integrity_hash",
             ok: Boolean(manifest?.integrity?.working_usd_sha256),
-            detail: isPl
-              ? "Integralność SHA-256 sceny USD zapisana"
-              : "Working USD SHA-256 recorded",
+            detail: "",
             severity: "warn",
           },
         ];
@@ -4920,7 +6080,8 @@ function renderSimReadyCardHTML(data: any): string {
     .map((c) => {
       const cls = c.ok ? "ok" : c.severity || "info";
       const icon = c.ok ? "✓" : cls === "error" ? "✕" : cls === "warn" ? "!" : "•";
-      return `<div class="simready-row ${cls}"><span class="sr-icon">${icon}</span><span>${escapeHtml(c.detail)}</span></div>`;
+      const detail = localizeSimReadyCheck(c, manifest, isPl);
+      return `<div class="simready-row ${cls}"><span class="sr-icon">${icon}</span><span>${escapeHtml(detail)}</span></div>`;
     })
     .join("");
 
@@ -5137,8 +6298,8 @@ function initTelemetryCharts(data: any): void {
     type: "doughnut",
     data: {
       labels: [
-        t("Original (Removed)", "Oryginał (Usunięty)"),
-        t("NTC Compressed", "Skompresowane NTC"),
+        t("Before", "Przed"),
+        t("After NTC", "Po NTC"),
       ],
       datasets: [
         {

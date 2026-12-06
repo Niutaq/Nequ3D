@@ -3,6 +3,12 @@ FROM nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV HF_HOME=/root/.cache/huggingface
+# OWLv2 on CPU by default — safe beside the 8 GB desktop viewer.
+# GPU: -e LOCATE_DEVICE=cuda (or auto). Heavy LA-3B: -e LOCATE_BACKEND=locateanything
+ENV LOCATE_BACKEND=owlv2
+ENV LOCATE_DEVICE=cpu
+ENV LOCATE_LAZY_LOAD=1
+ENV PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \

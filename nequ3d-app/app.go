@@ -420,7 +420,7 @@ func normalizeAdvicePayload(payload string) (string, string, string, string) {
 		if trimmedCtx := strings.TrimSpace(structured.InstructionContext); trimmedCtx != "" {
 			context = trimmedCtx
 		}
-		if model == "llava" {
+		if isVisionCapableModel(model) {
 			imageBase64 = structured.ImageBase64
 		}
 		return model, telemetry, context, imageBase64
@@ -446,6 +446,14 @@ func injectAdviceLanguage(telemetry string, language string) string {
 
 func sanitizeOllamaModel(model string) string {
 	switch strings.TrimSpace(model) {
+	case "qwen3.5:4b", "qwen3.5":
+		return "qwen3.5:4b"
+	case "qwen2.5vl:7b", "qwen2.5vl":
+		return "qwen2.5vl:7b"
+	case "qwen2.5vl:3b":
+		return "qwen2.5vl:3b"
+	case "gemma3:4b", "gemma3":
+		return "gemma3:4b"
 	case "llama3", "llama3:8b":
 		return "llama3"
 	case "mistral", "mistral:7b":

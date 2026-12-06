@@ -53,7 +53,24 @@ def compute_surface_breakdown_m2(
       - ceiling_area_m2: n_up <= -0.65 (downward-facing horizontal surfaces)
       - wall_area_m2:   |n_up| <= 0.45 (vertical walls / partitions / facades)
       - surface_area_m2: sum of all triangles
+
+    Uses a numpy vectorized path when available (critical for ~1e5–1e6 triangles);
+    falls back to pure Python for host unit tests without numpy.
     """
+    try:
+        import numpy as np  # type: ignore
+
+        return _compute_surface_breakdown_m2_numpy(world_pts_m, counts, indices, up_axis, np)
+    except Exception:
+        return _compute_surface_breakdown_m2_python(world_pts_m, counts, indices, up_axis)
+
+
+def _compute_surface_breakdown_m2_python(
+    world_pts_m: list[tuple[float, float, float]],
+    counts: Any,
+    indices: Any,
+    up_axis: str = "Y",
+) -> dict[str, float]:
     total_m2 = 0.0
     floor_m2 = 0.0
     wall_m2 = 0.0
@@ -92,6 +109,102 @@ def compute_surface_breakdown_m2(
                                 wall_m2 += tri_area
         cursor += max(0, fc)
 
+    return {
+        "surface_area_m2": total_m2,
+        "floor_area_m2": floor_m2,
+        "wall_area_m2": wall_m2,
+        "ceiling_area_m2": ceiling_m2,
+    }
+
+
+def _compute_surface_breakdown_m2_numpy(
+    world_pts_m: list[tuple[float, float, float]],
+    counts: Any,
+    indices: Any,
+    up_axis: str,
+    np: Any,
+) -> dict[str, float]:
+    pts = np.asarray(world_pts_m, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] == 0 or pts.shape[1] != 3:
+        return _compute_surface_breakdown_m2_python(world_pts_m, counts, indices, up_axis)
+
+    counts_arr = np.asarray(counts, dtype=np.int64).reshape(-1)
+    indices_arr = np.asarray(indices, dtype=np.int64).reshape(-1)
+    n_pts = int(pts.shape[0])
+    z_up = (up_axis or "Y").upper() == "Z"
+
+    # Fast path: pure triangle meshes (common for Reality Scan / GLB proxies).
+    if counts_arr.size and bool(np.all(counts_arr == 3)) and indices_arr.size == counts_arr.size * 3:
+        tris = indices_arr.reshape(-1, 3)
+        valid = (
+            (tris[:, 0] >= 0)
+            & (tris[:, 1] >= 0)
+            & (tris[:, 2] >= 0)
+            & (tris[:, 0] < n_pts)
+            & (tris[:, 1] < n_pts)
+            & (tris[:, 2] < n_pts)
+        )
+        tris = tris[valid]
+        if tris.size == 0:
+            return {
+                "surface_area_m2": 0.0,
+                "floor_area_m2": 0.0,
+                "wall_area_m2": 0.0,
+                "ceiling_area_m2": 0.0,
+            }
+        p0 = pts[tris[:, 0]]
+        p1 = pts[tris[:, 1]]
+        p2 = pts[tris[:, 2]]
+    else:
+        # Fan triangulation for mixed n-gons; still vectorized after index expansion.
+        i0_list: list[int] = []
+        i1_list: list[int] = []
+        i2_list: list[int] = []
+        cursor = 0
+        for fc_raw in counts_arr:
+            fc = int(fc_raw)
+            if fc >= 3 and cursor + fc <= indices_arr.size:
+                i0 = int(indices_arr[cursor])
+                if 0 <= i0 < n_pts:
+                    for k in range(1, fc - 1):
+                        i1 = int(indices_arr[cursor + k])
+                        i2 = int(indices_arr[cursor + k + 1])
+                        if 0 <= i1 < n_pts and 0 <= i2 < n_pts:
+                            i0_list.append(i0)
+                            i1_list.append(i1)
+                            i2_list.append(i2)
+            cursor += max(0, fc)
+        if not i0_list:
+            return {
+                "surface_area_m2": 0.0,
+                "floor_area_m2": 0.0,
+                "wall_area_m2": 0.0,
+                "ceiling_area_m2": 0.0,
+            }
+        p0 = pts[np.asarray(i0_list, dtype=np.int64)]
+        p1 = pts[np.asarray(i1_list, dtype=np.int64)]
+        p2 = pts[np.asarray(i2_list, dtype=np.int64)]
+
+    u = p1 - p0
+    v = p2 - p0
+    cross = np.cross(u, v)
+    norms = np.linalg.norm(cross, axis=1)
+    alive = norms > 1e-11
+    if not bool(np.any(alive)):
+        return {
+            "surface_area_m2": 0.0,
+            "floor_area_m2": 0.0,
+            "wall_area_m2": 0.0,
+            "ceiling_area_m2": 0.0,
+        }
+
+    norms_alive = norms[alive]
+    areas = 0.5 * norms_alive
+    n_up = (cross[alive, 2] if z_up else cross[alive, 1]) / norms_alive
+    floor_m2 = float(areas[n_up >= 0.65].sum())
+    ceiling_m2 = float(areas[n_up <= -0.65].sum())
+    wall_m2 = float(areas[np.abs(n_up) <= 0.45].sum())
+    total_m2 = float(areas.sum())
     return {
         "surface_area_m2": total_m2,
         "floor_area_m2": floor_m2,

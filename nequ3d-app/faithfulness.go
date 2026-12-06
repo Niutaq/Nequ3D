@@ -33,8 +33,13 @@ var (
 	nonMetricTokenRe = regexp.MustCompile(`(?i)\b(?:[23]d(?:gs)?|sha-?256|gemma\s*2b|llama\s*3|mistral\s*7b|v\d+(?:\.\d+)*)\b`)
 	// Strips numbered markdown list prefixes at start of lines ("1. ", "2) ")
 	listIndexPrefixRe = regexp.MustCompile(`(?m)^\s*\d+[.)]\s+`)
-	// Captures grouped integers ("18 420", "18,420") or decimals/integers ("87.5", "0.9612", "450")
-	numberTokenRe = regexp.MustCompile(`\d{1,3}(?:[ \x{00a0},]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?`)
+	// RE2-safe number tokens:
+	//  - space / NBSP thousands ("24 500")
+	//  - Polish/EU decimal comma ("87,5", "0,9612") — never treated as thousands
+	//  - US decimal / plain integers ("87.5", "450")
+	numberTokenRe = regexp.MustCompile(
+		`\d{1,3}(?:[ \x{00a0}]\d{3})+(?:[.,]\d+)?|\d+,\d+|\d+(?:\.\d+)?`,
+	)
 )
 
 func evaluateAdviceFaithfulnessInternal(advice string, telemetryJSON string, model string, isPolish bool) FaithfulnessReport {
@@ -77,8 +82,7 @@ func evaluateAdviceFaithfulnessInternal(advice string, telemetryJSON string, mod
 	seenClaim := map[string]bool{}
 
 	for _, rawTok := range rawMatches {
-		norm := strings.NewReplacer(" ", "", "\u00a0", "", ",", "").Replace(rawTok)
-		val, err := strconv.ParseFloat(norm, 64)
+		val, err := strconv.ParseFloat(normalizeNumberToken(rawTok), 64)
 		if err != nil {
 			continue
 		}
@@ -220,14 +224,31 @@ func evaluateAdviceFaithfulnessInternal(advice string, telemetryJSON string, mod
 	}
 }
 
+func normalizeNumberToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, " ", "")
+	s = strings.ReplaceAll(s, "\u00a0", "")
+	// Comma is always a decimal separator here (thousands use spaces only).
+	if strings.Contains(s, ",") && !strings.Contains(s, ".") {
+		return strings.ReplaceAll(s, ",", ".")
+	}
+	return strings.ReplaceAll(s, ",", "")
+}
+
 func collectGroundTruthNumbers(tel map[string]any) []float64 {
 	var nums []float64
 	addFloat := func(v float64) {
 		if !math.IsNaN(v) && !math.IsInf(v, 0) {
 			nums = append(nums, v)
+			// Also allow common display rounding used in Polish advice (one decimal).
+			rounded := math.Round(v*10) / 10
+			if rounded != v {
+				nums = append(nums, rounded)
+			}
 		}
 	}
-	addAny := func(v any) {
+	var addAny func(v any)
+	addAny = func(v any) {
 		switch x := v.(type) {
 		case float64:
 			addFloat(x)
@@ -237,16 +258,33 @@ func collectGroundTruthNumbers(tel map[string]any) []float64 {
 			addFloat(float64(x))
 		case string:
 			clean := strings.TrimSpace(strings.TrimSuffix(x, "%"))
-			if f, err := strconv.ParseFloat(clean, 64); err == nil {
+			if f, err := strconv.ParseFloat(normalizeNumberToken(clean), 64); err == nil {
 				addFloat(f)
 			}
+		case []any:
+			for _, item := range x {
+				addAny(item)
+			}
+		case map[string]any:
+			for _, item := range x {
+				addAny(item)
+			}
 		}
+	}
+	addBBox := func(v any) {
+		bm, ok := v.(map[string]any)
+		if !ok {
+			return
+		}
+		addAny(bm["min"])
+		addAny(bm["max"])
 	}
 
 	for _, k := range []string{
 		"total_vertices", "total_faces", "mesh_count", "texture_count",
 		"material_count", "total_prim_count", "avg_psnr_db", "avg_ssim",
 		"vram_reduction", "bpp", "total_surface_area_m2", "total_volume_m3",
+		"total_floor_area_m2", "total_wall_area_m2", "total_ceiling_area_m2",
 	} {
 		addAny(tel[k])
 	}
@@ -256,6 +294,24 @@ func collectGroundTruthNumbers(tel map[string]any) []float64 {
 		addAny(tm["meters_per_unit"])
 		addAny(tm["total_surface_area_m2"])
 		addAny(tm["total_volume_m3"])
+		addAny(tm["total_floor_area_m2"])
+		addAny(tm["total_wall_area_m2"])
+		addAny(tm["total_ceiling_area_m2"])
+		if zones, ok := tm["zones"].([]any); ok {
+			for _, z := range zones {
+				if zm, ok := z.(map[string]any); ok {
+					addAny(zm["prim_count"])
+					addAny(zm["surface_area_m2"])
+					addAny(zm["floor_area_m2"])
+					addAny(zm["wall_area_m2"])
+					addAny(zm["ceiling_area_m2"])
+					addAny(zm["footprint_m2"])
+					addAny(zm["volume_m3"])
+					addBBox(zm["bbox"])
+					addBBox(zm["bbox_m"])
+				}
+			}
+		}
 	}
 	if zones, ok := tel["zones"].([]any); ok {
 		addFloat(float64(len(zones)))
@@ -268,6 +324,8 @@ func collectGroundTruthNumbers(tel map[string]any) []float64 {
 				addAny(zm["ceiling_area_m2"])
 				addAny(zm["footprint_m2"])
 				addAny(zm["volume_m3"])
+				addBBox(zm["bbox"])
+				addBBox(zm["bbox_m"])
 			}
 		}
 	}

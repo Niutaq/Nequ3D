@@ -140,13 +140,14 @@ export function buildSplatFromMeshes(req: SplatWorkerRequest): SplatWorkerRespon
   const centerZ = (minZ + maxZ) * 0.5;
   const maxDim = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 0.1);
 
-  const budget = Math.max(50000, Math.min(maxSplats, 980000));
+  const budget = Math.max(80000, Math.min(maxSplats, 980000));
   const stride = totalTris > budget ? totalTris / budget : 1;
-  const coverageBoost = stride > 1 ? Math.sqrt(stride) * 1.25 : 1.15;
-  const allowSubdiv = stride === 1 && totalTris < budget * 0.45;
-  const targetEdge = maxDim / 220;
-  const minS = maxDim * 0.0007;
-  const maxS = maxDim * 0.035;
+  // Keep coverage tight: oversized scales were the main source of soft "blob" look.
+  const coverageBoost = stride > 1 ? Math.sqrt(stride) * 1.05 : 1.02;
+  const allowSubdiv = stride === 1 && totalTris < budget * 0.55;
+  const targetEdge = maxDim / 300;
+  const minS = maxDim * 0.00045;
+  const maxS = maxDim * 0.02;
 
   const buffer = new ArrayBuffer(budget * 32);
   const f32 = new Float32Array(buffer);
@@ -180,12 +181,25 @@ export function buildSplatFromMeshes(req: SplatWorkerRequest): SplatWorkerRespon
           1) %
         1;
       const vy = sampler.flipY ? 1 - v : v;
-      const tx = Math.min(sampler.width - 1, Math.floor(u * sampler.width));
-      const ty = Math.min(sampler.height - 1, Math.floor(vy * sampler.height));
-      const pOff = (ty * sampler.width + tx) * 4;
-      rgb[0] = sampler.data[pOff];
-      rgb[1] = sampler.data[pOff + 1];
-      rgb[2] = sampler.data[pOff + 2];
+      // Bilinear sample — nearest-neighbour made walls look sandy / posterized.
+      const fx = u * (sampler.width - 1);
+      const fy = vy * (sampler.height - 1);
+      const x0 = Math.max(0, Math.min(sampler.width - 1, Math.floor(fx)));
+      const y0 = Math.max(0, Math.min(sampler.height - 1, Math.floor(fy)));
+      const x1 = Math.min(sampler.width - 1, x0 + 1);
+      const y1 = Math.min(sampler.height - 1, y0 + 1);
+      const tx = fx - x0;
+      const ty = fy - y0;
+      const i00 = (y0 * sampler.width + x0) * 4;
+      const i10 = (y0 * sampler.width + x1) * 4;
+      const i01 = (y1 * sampler.width + x0) * 4;
+      const i11 = (y1 * sampler.width + x1) * 4;
+      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+      for (let c = 0; c < 3; c++) {
+        const top = lerp(sampler.data[i00 + c], sampler.data[i10 + c], tx);
+        const bot = lerp(sampler.data[i01 + c], sampler.data[i11 + c], tx);
+        rgb[c] = Math.round(lerp(top, bot, ty));
+      }
       return;
     }
     if (colors && colorStride >= 3) {
@@ -386,15 +400,15 @@ export function buildSplatFromMeshes(req: SplatWorkerRequest): SplatWorkerRespon
       const maxEdge = Math.sqrt(Math.max(l0, l1, l2));
 
       let k = 1;
-      if (allowSubdiv && maxEdge > targetEdge * 1.8) {
-        k = Math.min(6, Math.max(2, Math.ceil(maxEdge / targetEdge)));
+      if (allowSubdiv && maxEdge > targetEdge * 1.55) {
+        k = Math.min(8, Math.max(2, Math.ceil(maxEdge / targetEdge)));
         if (writeIdx + k * k > budget) k = 1;
       }
 
       if (k === 1) {
-        const sx = Math.min(maxS, Math.max(minS, hx * 0.96 * coverageBoost));
-        const sy = Math.min(maxS, Math.max(minS, hy * 0.96 * coverageBoost));
-        const sz = Math.max(minS * 0.25, Math.min(sx, sy) * 0.14);
+        const sx = Math.min(maxS, Math.max(minS, hx * 0.88 * coverageBoost));
+        const sy = Math.min(maxS, Math.max(minS, hy * 0.88 * coverageBoost));
+        const sz = Math.max(minS * 0.18, Math.min(sx, sy) * 0.1);
         sampleColor(
           sampler,
           uvs,
@@ -411,9 +425,9 @@ export function buildSplatFromMeshes(req: SplatWorkerRequest): SplatWorkerRespon
         emit(cx, cy, cz, sx, sy, sz, q0, q1, q2, q3);
       } else {
         const invK = 1 / k;
-        const sx = Math.min(maxS, Math.max(minS, hx * invK * 0.85));
-        const sy = Math.min(maxS, Math.max(minS, hy * invK * 0.85));
-        const sz = Math.max(minS * 0.25, Math.min(sx, sy) * 0.14);
+        const sx = Math.min(maxS, Math.max(minS, hx * invK * 0.78));
+        const sy = Math.min(maxS, Math.max(minS, hy * invK * 0.78));
+        const sz = Math.max(minS * 0.18, Math.min(sx, sy) * 0.1);
         for (let a = 0; a < k; a++) {
           for (let b = 0; b < k - a; b++) {
             const r1 = (a + 1 / 3) * invK;
