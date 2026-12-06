@@ -86,16 +86,22 @@ def _(Path, glob, json, mo):
     assets = sorted({r["asset"] for r in runs_rows})
     asset_dropdown = mo.ui.dropdown(
         options=["All"] + assets,
-        value="All",
-        label="Filter Reality Scan Asset",
+        value="Flat" if "Flat" in assets else "All",
+        label="Model USDZ",
+    )
+    steps_dropdown = mo.ui.dropdown(
+        options=["All"] + [str(s) for s in sorted({r["steps"] for r in runs_rows})],
+        value="500" if any(r["asset"] == "Flat" and r["steps"] == 500 for r in runs_rows) else "All",
+        label="Kroki optymalizacji",
     )
     caption_input = mo.ui.text(
-        value="Porównanie jakości rekonstrukcji tekstur NVIDIA RTX NTC (PSNR, SSIM) i redukcji pamięci VRAM",
+        value="Pojedyncze przebiegi NTC: jakość rekonstrukcji i szacunki rozmiaru z telemetrii Core (bez pomiaru VRAM)",
         label="LaTeX Table Caption (PL / EN)",
         full_width=True,
     )
     return (
         asset_dropdown,
+        steps_dropdown,
         caption_input,
         gpu_label,
         json_files,
@@ -107,6 +113,7 @@ def _(Path, glob, json, mo):
 @app.cell
 def _(
     asset_dropdown,
+    steps_dropdown,
     caption_input,
     gpu_label,
     json_files,
@@ -133,17 +140,18 @@ def _(
         [
             mo.md("# Nequ3D — Notatnik Badawczy NVIDIA RTX NTC (`marimo`)"),
             banner,
-            mo.hstack([asset_dropdown, caption_input], widths=[1, 2]),
+            mo.hstack([asset_dropdown, steps_dropdown, caption_input], widths=[1, 1, 2]),
         ]
     )
 
 
 @app.cell
-def _(asset_dropdown, caption_input, mo, runs_rows):
+def _(asset_dropdown, steps_dropdown, caption_input, mo, runs_rows):
     filtered = [
         r
         for r in runs_rows
-        if asset_dropdown.value == "All" or r["asset"] == asset_dropdown.value
+        if (asset_dropdown.value == "All" or r["asset"] == asset_dropdown.value)
+        and (steps_dropdown.value == "All" or str(r["steps"]) == steps_dropdown.value)
     ]
     filtered.sort(key=lambda x: (x["asset"], x["bpp"], x["steps"]))
 
@@ -159,10 +167,12 @@ def _(asset_dropdown, caption_input, mo, runs_rows):
         r"\label{tab:nequ3d-ntc-sweep}",
         r"\begin{tabular}{lcccccc}",
         r"\toprule",
-        r"Model USDZ & Docelowe BPP & Kroki & Redukcja VRAM (\%) & Oszczędność (MB) & PSNR (dB) & SSIM \\",
+        r"Model USDZ & Docelowe BPP & Kroki & Szac.\ redukcja (\%) & Szac.\ różnica (MiB) & PSNR (dB) & SSIM \\",
         r"\midrule",
     ]
     for row in filtered:
+        if not row["ok"] or row["avg_psnr_db"] is None or row["avg_ssim"] is None:
+            continue
         safe_asset = str(row["asset"]).replace("_", r"\_")
         latex_lines.append(
             f"{safe_asset} & {row['bpp']:.1f} & {row['steps']} & "
@@ -179,11 +189,13 @@ def _(asset_dropdown, caption_input, mo, runs_rows):
     latex_code = "\n".join(latex_lines)
 
     # Pure SVG Rate-Distortion Curve (zero matplotlib/altair install required!)
-    pts = [
-        (float(r["bpp"]), float(r["avg_psnr_db"]))
-        for r in filtered
-        if isinstance(r.get("avg_psnr_db"), (int, float))
-    ]
+    # Connecting different scans, step counts or repeats produces a fictitious curve.
+    by_bpp = {}
+    if len({(r["asset"], r["steps"]) for r in filtered}) == 1:
+        for _point in filtered:
+            if _point["ok"] and isinstance(_point["avg_psnr_db"], (int, float)):
+                by_bpp.setdefault(_point["bpp"], []).append(_point["avg_psnr_db"])
+    pts = [(bpp, sum(vals) / len(vals)) for bpp, vals in by_bpp.items()]
     svg_html = ""
     if len(pts) >= 2:
         pts.sort(key=lambda p: p[0])
@@ -218,8 +230,8 @@ def _(asset_dropdown, caption_input, mo, runs_rows):
         [
             mo.md("### Tabela pomiarów"),
             mo.ui.table(filtered),
-            mo.md("### Krzywa Rate–Distortion (BPP vs PSNR dB)"),
-            mo.Html(svg_html) if svg_html else mo.md("_Za mało punktów PSNR do wykresu._"),
+            mo.md("### Średni PSNR [dB] a nominalna przepływność [BPP]"),
+            mo.Html(svg_html) if svg_html else mo.md("_Wykres wymaga jednej sceny, jednej liczby kroków i co najmniej dwóch profili BPP._"),
             mo.md("### Gotowa tabela LaTeX (`booktabs`) do pracy magisterskiej"),
             mo.md(f"```latex\n{latex_code}\n```"),
         ]

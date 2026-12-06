@@ -70,7 +70,9 @@ kubectl apply -f gitops/apps/minio-standalone.yaml
 | --- | --- |
 | `task run-all` / `task run-all-lite` | Full stack with CNCF UIs / Lite session (`-NoStack`) |
 | `task run-all-build` | Rebuild `nequ3d-core:v4` + start full session |
-| `task run-all-locate` | Full session + optional LocateAnything (`:8000`, ≥12 GB VRAM) |
+| `task run-all-locate` | Full session + LocateAnything (`:8000`, `-WithLocate`, ≥12 GB VRAM) |
+| `task run-all-lite-locate` | Lite session + LocateAnything |
+| `task run-all-build-locate` | Rebuild Core + full session + LocateAnything |
 | `task benchmark-sweep` | Multi-BPP / multi-step RTX NTC benchmark (`experiments/results/`) |
 | `task notebook` | Reactive `marimo` Rate–Distortion & LaTeX table notebook |
 | `task security-audit` | Verify Kyverno policies, Tetragon eBPF, KEDA & build CycloneDX SBOM |

@@ -17,15 +17,17 @@ $bpps = if ($BppList) { $BppList -split "," | ForEach-Object { $_.Trim() } | Whe
 $stepsArr = if ($StepsList) { $StepsList -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ } } else { @($Steps) }
 
 $assets = @()
-if ($Fixtures -and (Test-Path $Fixtures)) {
-  $doc = Get-Content -Raw -Path $Fixtures | ConvertFrom-Json
+if ($Fixtures) {
+  $doc = Get-Content -Raw -LiteralPath $Fixtures | ConvertFrom-Json
   foreach ($a in $doc.assets) {
     $p = $a.path
     if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $Root $p }
-    if (Test-Path $p) {
-      $assets += [pscustomobject]@{ id = $a.id; path = (Resolve-Path $p).Path; notes = $a.notes }
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+      $hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($a.sha256 -and $a.sha256 -ne $hash) { throw "SHA-256 mismatch for fixture $($a.id): $p" }
+      $assets += [pscustomobject]@{ id = $a.id; path = (Resolve-Path -LiteralPath $p).Path; notes = $a.notes; sha256 = $hash }
     } else {
-      Write-Warning "Missing fixture asset: $p"
+      throw "Missing fixture asset: $p"
     }
   }
 } else {
@@ -70,6 +72,7 @@ foreach ($asset in $assets) {
       $row = [ordered]@{
         id = $asset.id
         path = $asset.path
+        sha256 = $asset.sha256
         bpp = [double]$curBpp
         steps = [int]$curSteps
         started_at = $started.ToString("o")

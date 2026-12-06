@@ -1,0 +1,10 @@
+{
+  "description": "Thesis case-study asset for Old_Building_3D_Scan (16 PBR maps @ 1024×1024 after skipping 1×1 metal maps).",
+  "assets": [
+    {
+      "id": "Old_Building_3D_Scan",
+      "path": "data/objects/Old_Building_3D_Scan.usdz",
+      "notes": "RealityScan outbuilding; published tables used 2/4/5/6 BPP × 500 steps × n=3"
+    }
+  ]
+}

@@ -8,6 +8,8 @@ param(
     [switch]$ServicesOnly,
     [switch]$WithLocate,
     [switch]$BuildLocate,
+    # Give locate a GPU (OWLv2). Default is CPU so the 8 GB viewer keeps VRAM.
+    [switch]$LocateGpu,
     # CNCF side stack (Argo CD + kube-prometheus-stack UIs). On by default via task run-all.
     [switch]$WithStack,
     [switch]$NoStack
@@ -290,52 +292,78 @@ function Ensure-Ollama {
     Write-Host 'Ollama: installed but not responding yet. Start manually with: ollama serve' -ForegroundColor Yellow
 }
 
+function Test-LocateBackendOk {
+    try {
+        $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8000/health' -TimeoutSec 3 -SkipHttpErrorCheck
+        if ([int]$response.StatusCode -ne 200) { return $false }
+        $body = [string]$response.Content
+        # New image advertises version + owlv2; old LocateAnything-only builds do not.
+        return ($body -match '"backend"\s*:\s*"owlv2"' -or $body -match 'owlv2-cpu-default')
+    } catch {
+        return $false
+    }
+}
+
 function Ensure-LocateService {
     if (-not $WithLocate) {
         if (Test-HttpOk 'http://127.0.0.1:8000/health') {
-            Write-Host 'LocateAnything: already healthy on :8000'
+            Write-Host 'Locate: already listening on :8000'
         } else {
-            Write-Host 'LocateAnything: not running (optional). Use -WithLocate or: task run-locate' -ForegroundColor Yellow
+            Write-Host 'Locate: not running (optional). Use -WithLocate or: task run-locate' -ForegroundColor Yellow
         }
         return
     }
-    if (Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue) {
-        if (Test-HttpOk 'http://127.0.0.1:8000/health') {
-            Write-Host 'LocateAnything: already healthy on :8000'
-            return
-        }
-        throw 'Port 8000 is in use but LocateAnything /health is not OK. Free the port or stop the other process.'
+
+    # Always replace stale GPU/LocateAnything containers — they OOMed 8 GB cards.
+    $existing = & $ContainerCLI ps -aq --filter "name=$LocateName" 2>$null
+    if ($existing) {
+        Write-Host "Locate: removing old container $LocateName..."
+        & $ContainerCLI rm -f $LocateName *> $null
     }
-    $existing = & $ContainerCLI ps -aq --filter "name=$LocateName"
-    if ($LASTEXITCODE -ne 0) { throw "Cannot inspect Locate containers via $ContainerCLI." }
-    if ($existing) { throw "Container $LocateName already exists. Stop it first: $ContainerCLI rm -f $LocateName" }
+    if ((Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue) -and -not (Test-LocateBackendOk)) {
+        throw 'Port 8000 is in use by a non-OWLv2 process. Stop it, then retry.'
+    }
+    if (Test-LocateBackendOk) {
+        Write-Host 'Locate: OWLv2 already healthy on :8000'
+        return
+    }
 
     New-Item -ItemType Directory -Force -Path $HfCache | Out-Null
     & $ContainerCLI image inspect $LocateImage *> $null
     if ($BuildLocate -or $LASTEXITCODE -ne 0) {
-        Write-Host "Building $LocateImage with $ContainerCLI (first run downloads CUDA + model deps)..."
+        Write-Host "Building $LocateImage with $ContainerCLI (OWLv2 / CPU-safe)..."
+        Invoke-ContainerChecked @('build', '-t', $LocateImage, (Join-Path $Root 'ml-services/locate-anything'))
+    } else {
+        # Force rebuild when the running API is still the old OOM stack.
+        Write-Host "Rebuilding $LocateImage to pick up OWLv2+CPU defaults..."
         Invoke-ContainerChecked @('build', '-t', $LocateImage, (Join-Path $Root 'ml-services/locate-anything'))
     }
 
-    Write-Host "Starting LocateAnything with GPU ($ContainerCLI) on :8000..."
+    $device = if ($LocateGpu) { 'cuda' } else { 'cpu' }
+    $modeLabel = if ($LocateGpu) { 'GPU (OWLv2)' } else { 'CPU (OWLv2, VRAM-safe)' }
+    Write-Host "Starting Locate $modeLabel ($ContainerCLI) on :8000..."
     $locateArgs = @(
         'run', '-d', '--rm', '--name', $LocateName,
-        '--gpus', 'all',
         '--mount', "type=bind,source=$HfCache,target=/root/.cache/huggingface",
-        '-p', '127.0.0.1:8000:8000',
-        $LocateImage
+        '-e', 'LOCATE_BACKEND=owlv2',
+        '-e', "LOCATE_DEVICE=$device",
+        '-e', 'LOCATE_LAZY_LOAD=1',
+        '-p', '127.0.0.1:8000:8000'
     )
+    if ($LocateGpu) {
+        $locateArgs += @('--gpus', 'all')
+    }
+    $locateArgs += $LocateImage
     $locateOut = & $ContainerCLI @locateArgs 2>&1
     $locateExit = $LASTEXITCODE
     if ($locateExit -ne 0) {
         throw @"
-Failed to start LocateAnything via $ContainerCLI (exit $locateExit).
+Failed to start Locate via $ContainerCLI (exit $locateExit).
 Output: $($locateOut | Out-String)
 "@
     }
     $script:locateStarted = $true
-    Write-Host "LocateAnything container started: $(($locateOut | Select-Object -Last 1))"
-    # Model download + load can take several minutes on first run.
+    Write-Host "Locate container started: $(($locateOut | Select-Object -Last 1))"
     Wait-LocateHealth 900
 }
 
@@ -354,7 +382,7 @@ function Wait-LocateHealth {
             $body = if ($null -ne $response.Content) { [string]$response.Content } else { '' }
             $lastDetail = $body
             if ([int]$response.StatusCode -eq 200) {
-                Write-Host 'LocateAnything: healthy on :8000'
+                Write-Host "Locate: healthy on :8000 ($body)"
                 return
             }
             if ([int]$response.StatusCode -eq 500) {
