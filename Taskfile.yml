@@ -21,10 +21,10 @@ tasks:
         platforms: [windows, linux, darwin]
 
   dev-app:
-    desc: Generates Wails bindings and starts the Wails dev server
+    desc: Generates Wails bindings (-ts) and starts the Wails dev server
     dir: nequ3d-app
     cmds:
-      - wails3 generate bindings
+      - wails3 generate bindings -ts
       - wails3 dev
 
   dev:
@@ -33,20 +33,32 @@ tasks:
       - task: run-all
 
   build-locate:
-    desc: Builds the Docker image for the LocateAnything microservice
+    desc: Builds the locate image (OWLv2, CPU-safe by default)
     cmds:
       - pwsh -NoProfile -File ./scripts/container.ps1 build -t nequ3d-locate:latest ./ml-services/locate-anything
 
   run-locate:
-    desc: Runs LocateAnything on :8000 (GPU; shares VRAM with Core — prefer one heavy job at a time)
+    desc: Runs locate on :8000 (OWLv2 CPU; no GPU steal from the viewer)
     cmds:
-      - pwsh -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.ROOT_DIR}}/data/hf_cache' | Out-Null; & ./scripts/container.ps1 cli run --rm --gpus all --name nequ3d-locate-dev --mount ('type=bind,source=' + (Join-Path '{{.ROOT_DIR}}' 'data/hf_cache') + ',target=/root/.cache/huggingface') -p 127.0.0.1:8000:8000 nequ3d-locate:latest"
+      - pwsh -NoProfile -Command "$ErrorActionPreference='Continue'; New-Item -ItemType Directory -Force -Path '{{.ROOT_DIR}}/data/hf_cache' | Out-Null; & ./scripts/container.ps1 cli rm -f nequ3d-locate-dev | Out-Null; & ./scripts/container.ps1 cli run -d --rm --name nequ3d-locate-dev --mount ('type=bind,source=' + (Join-Path '{{.ROOT_DIR}}' 'data/hf_cache') + ',target=/root/.cache/huggingface') -e LOCATE_BACKEND=owlv2 -e LOCATE_DEVICE=cpu -e LOCATE_LAZY_LOAD=1 -p 127.0.0.1:8000:8000 nequ3d-locate:latest"
 
   run-all-locate:
-    desc: Full Windows session including LocateAnything (extra GPU VRAM)
+    desc: Full Windows session + locate OWLv2 on CPU (:8000, -WithLocate)
     platforms: [windows]
     cmds:
-      - pwsh -NoProfile -File ./scripts/run-all.ps1 -WithLocate
+      - pwsh -NoProfile -File ./scripts/run-all.ps1 -WithStack -WithLocate -BuildLocate
+
+  run-all-lite-locate:
+    desc: Lite session + locate OWLv2 on CPU (:8000)
+    platforms: [windows]
+    cmds:
+      - pwsh -NoProfile -File ./scripts/run-all.ps1 -NoStack -WithLocate -BuildLocate
+
+  run-all-build-locate:
+    desc: Rebuild Core + full session + locate OWLv2 on CPU
+    platforms: [windows]
+    cmds:
+      - pwsh -NoProfile -File ./scripts/run-all.ps1 -WithStack -BuildCore -WithLocate -BuildLocate
 
   gitops-install:
     desc: Installs ArgoCD to the active Kubernetes cluster
@@ -130,10 +142,22 @@ tasks:
       - pwsh -NoProfile -File ./scripts/run-all.ps1 -NoStack -BuildCore
 
   benchmark-sweep:
-    desc: Runs multi-BPP NVIDIA RTX NTC benchmark sweep (2, 4, 5, 6 BPP) for the thesis
+    desc: Fast multi-BPP NTC sweep (2, 4, 5, 6 BPP × 150, 450 steps) for development checks
     platforms: [windows]
     cmds:
       - pwsh -NoProfile -File ./experiments/run-ntc-benchmark.ps1 -BppList "2,4,5,6" -StepsList "150,450"
+
+  benchmark-thesis:
+    desc: Old_Building_3D_Scan only, one sweep of 2/4/5/6 BPP at 500 steps (Core metrics)
+    platforms: [windows]
+    cmds:
+      - pwsh -NoProfile -File ./experiments/run-ntc-benchmark.ps1 -Fixtures ./experiments/fixtures.thesis.json -BppList "2,4,5,6" -Steps 500
+
+  benchmark-flat:
+    desc: Flat.usdz only, one sweep of 2/4/5/6 BPP at 500 steps (Core metrics)
+    platforms: [windows]
+    cmds:
+      - pwsh -NoProfile -File ./experiments/run-ntc-benchmark.ps1 -Fixtures ./experiments/fixtures.flat.json -BppList "2,4,5,6" -Steps 500
 
   notebook:
     desc: Opens the reactive marimo thesis benchmark & LaTeX table notebook (auto-installs marimo into data/marimo-venv if missing)

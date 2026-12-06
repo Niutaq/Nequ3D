@@ -62,26 +62,126 @@ def unpack_usdz(usdz_path):
     return usdz_path
 
 
-def get_texture_for_prim(prim):
+from pbr_textures import select_pbr_textures
+
+
+def _clean_asset_path(val):
+    if val is None:
+        return None
+    tex = getattr(val, "path", None)
+    if not tex:
+        tex = str(val)
+    if tex.startswith("@") and tex.endswith("@"):
+        tex = tex[1:-1]
+    return tex or None
+
+
+def _extract_uv_texture_file(prim, _depth=0):
+    if not prim or _depth > 3 or not prim.IsA(UsdShade.Shader):
+        return None
+    shader = UsdShade.Shader(prim)
+    if shader.GetIdAttr().Get() == "UsdUVTexture":
+        file_attr = shader.GetInput("file")
+        if file_attr:
+            return _clean_asset_path(file_attr.Get())
+        return None
+    for inp in shader.GetInputs():
+        try:
+            sources, _ = inp.GetConnectedSources()
+        except Exception:
+            sources = []
+        for src in sources or []:
+            found = _extract_uv_texture_file(src.source.GetPrim(), _depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _resolve_surface_input_texture(surface_shader, input_names):
+    for name in input_names:
+        inp = surface_shader.GetInput(name)
+        if not inp:
+            continue
+        try:
+            sources, _ = inp.GetConnectedSources()
+        except Exception:
+            sources = []
+        for src in sources or []:
+            found = _extract_uv_texture_file(src.source.GetPrim())
+            if found:
+                return found
+    return None
+
+
+def get_textures_for_prim(prim):
+    """
+    Resolve semantic PBR textures (baseColor and normal) for a USD prim by
+    inspecting UsdPreviewSurface connections first, with filename/shader-name
+    classification as a fallback.
+    """
+    result = {"baseColor": None, "normal": None}
     if not prim.HasAPI(UsdShade.MaterialBindingAPI):
         UsdShade.MaterialBindingAPI.Apply(prim)
     mat, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
     if not mat:
-        return None
+        return result
+
+    surface_shaders = []
+    try:
+        surf_src = mat.ComputeSurfaceSource()
+        if surf_src and surf_src[0]:
+            surface_shaders.append(surf_src[0])
+    except Exception:
+        pass
+
+    uv_candidates = []
     for s_prim in prim.GetStage().Traverse():
         if s_prim.IsA(UsdShade.Shader) and s_prim.GetPath().HasPrefix(mat.GetPath()):
             shader = UsdShade.Shader(s_prim)
-            if shader.GetIdAttr().Get() == "UsdUVTexture":
-                file_attr = shader.GetInput("file")
-                if file_attr:
-                    tex = str(file_attr.Get())
-                    if tex.startswith("@") and tex.endswith("@"):
-                        tex = tex[1:-1]
-                    return tex
-    return None
+            shader_id = shader.GetIdAttr().Get()
+            if shader_id == "UsdPreviewSurface" and shader not in surface_shaders:
+                surface_shaders.append(shader)
+            elif shader_id == "UsdUVTexture":
+                tex = _extract_uv_texture_file(s_prim)
+                if tex:
+                    uv_candidates.append((s_prim.GetName(), tex))
+
+    for surf in surface_shaders:
+        if result["baseColor"] is None:
+            result["baseColor"] = _resolve_surface_input_texture(
+                surf, ("diffuseColor", "baseColor", "albedo", "color")
+            )
+        if result["normal"] is None:
+            result["normal"] = _resolve_surface_input_texture(
+                surf, ("normal", "normalMap")
+            )
+
+    if result["baseColor"] is None or result["normal"] is None:
+        fallback = select_pbr_textures(uv_candidates)
+        if result["baseColor"] is None:
+            result["baseColor"] = fallback["baseColor"]
+        if result["normal"] is None:
+            result["normal"] = fallback["normal"]
+
+    return result
 
 
-def build_material(img_path):
+def get_texture_for_prim(prim):
+    return get_textures_for_prim(prim).get("baseColor")
+
+
+def _resolve_texture_path(base_dir, tex, use_reconstructed=False):
+    if not tex:
+        return None
+    img_path = os.path.join(base_dir, tex)
+    if use_reconstructed:
+        recon_path = img_path + "_reconstructed.png"
+        if os.path.exists(recon_path):
+            return recon_path
+    return img_path
+
+
+def build_material(img_path, normal_path=None):
     mat_name = f"mat_{uuid.uuid4().hex}"
     kwargs = {
         "name": mat_name,
@@ -92,6 +192,11 @@ def build_material(img_path):
     if img_path and os.path.exists(img_path):
         try:
             kwargs["baseColorTexture"] = Image.open(img_path)
+        except Exception:
+            pass
+    if normal_path and os.path.exists(normal_path):
+        try:
+            kwargs["normalTexture"] = Image.open(normal_path)
         except Exception:
             pass
     return trimesh.visual.material.PBRMaterial(**kwargs)
@@ -236,12 +341,17 @@ def generate_proxy_mesh(usd_path, suffix="_proxy.glb", use_reconstructed=False):
                         if uvs_out is not None:
                             tri_mesh.visual = trimesh.visual.TextureVisuals(uv=uvs_out)
 
-                        tex = get_texture_for_prim(sub)
-                        img_path = os.path.join(base_dir, tex) if tex else None
-                        if img_path and use_reconstructed:
-                            img_path = img_path + "_reconstructed.png"
+                        textures = get_textures_for_prim(sub)
+                        img_path = _resolve_texture_path(
+                            base_dir, textures["baseColor"], use_reconstructed
+                        )
+                        normal_path = _resolve_texture_path(
+                            base_dir, textures["normal"], use_reconstructed
+                        )
 
-                        tri_mesh.visual.material = build_material(img_path)
+                        tri_mesh.visual.material = build_material(
+                            img_path, normal_path=normal_path
+                        )
                         meshes.append(tri_mesh)
                         
                     # Handle unassigned faces
@@ -259,12 +369,17 @@ def generate_proxy_mesh(usd_path, suffix="_proxy.glb", use_reconstructed=False):
                             if uvs_out is not None:
                                 tri_mesh.visual = trimesh.visual.TextureVisuals(uv=uvs_out)
                                 
-                            tex = get_texture_for_prim(prim)
-                            img_path = os.path.join(base_dir, tex) if tex else None
-                            if img_path and use_reconstructed:
-                                img_path = img_path + "_reconstructed.png"
+                            textures = get_textures_for_prim(prim)
+                            img_path = _resolve_texture_path(
+                                base_dir, textures["baseColor"], use_reconstructed
+                            )
+                            normal_path = _resolve_texture_path(
+                                base_dir, textures["normal"], use_reconstructed
+                            )
                                 
-                            tri_mesh.visual.material = build_material(img_path)
+                            tri_mesh.visual.material = build_material(
+                                img_path, normal_path=normal_path
+                            )
                             meshes.append(tri_mesh)
                 else:
                     tri_mesh = trimesh.Trimesh(
@@ -273,12 +388,17 @@ def generate_proxy_mesh(usd_path, suffix="_proxy.glb", use_reconstructed=False):
                     if uvs_out is not None:
                         tri_mesh.visual = trimesh.visual.TextureVisuals(uv=uvs_out)
 
-                    tex = get_texture_for_prim(prim)
-                    img_path = os.path.join(base_dir, tex) if tex else None
-                    if img_path and use_reconstructed:
-                        img_path = img_path + "_reconstructed.png"
+                    textures = get_textures_for_prim(prim)
+                    img_path = _resolve_texture_path(
+                        base_dir, textures["baseColor"], use_reconstructed
+                    )
+                    normal_path = _resolve_texture_path(
+                        base_dir, textures["normal"], use_reconstructed
+                    )
 
-                    tri_mesh.visual.material = build_material(img_path)
+                    tri_mesh.visual.material = build_material(
+                        img_path, normal_path=normal_path
+                    )
                     meshes.append(tri_mesh)
 
         if meshes:
@@ -307,12 +427,72 @@ def generate_proxy_mesh(usd_path, suffix="_proxy.glb", use_reconstructed=False):
     return None
 
 
-def generate_gaussian_splat(proxy_path, num_splats=100000):
+def _basis_quat_bytes_y_down(normals: np.ndarray) -> np.ndarray:
+    """Build splat rotations from surface normals (OpenCV Y-down). Returns (N,4) uint8 wxyz."""
+    n = normals.astype(np.float64)
+    lens = np.linalg.norm(n, axis=1, keepdims=True)
+    lens = np.maximum(lens, 1e-8)
+    n = n / lens
+
+    helper = np.tile(np.array([[0.0, 1.0, 0.0]]), (len(n), 1))
+    flip = np.abs(n[:, 1]) > 0.9
+    helper[flip] = np.array([1.0, 0.0, 0.0])
+    t1 = np.cross(helper, n)
+    t1 /= np.maximum(np.linalg.norm(t1, axis=1, keepdims=True), 1e-8)
+    t2 = np.cross(n, t1)
+
+    # glTF Y-up → gsplat Y-down: flip Y/Z of the orthonormal basis columns
+    m00, m10, m20 = t1[:, 0], -t1[:, 1], -t1[:, 2]
+    m01, m11, m21 = t2[:, 0], -t2[:, 1], -t2[:, 2]
+    m02, m12, m22 = n[:, 0], -n[:, 1], -n[:, 2]
+
+    trace = m00 + m11 + m22
+    qw = np.empty(len(n), dtype=np.float64)
+    qx = np.empty(len(n), dtype=np.float64)
+    qy = np.empty(len(n), dtype=np.float64)
+    qz = np.empty(len(n), dtype=np.float64)
+
+    mask_t = trace > 0
+    s = 0.5 / np.sqrt(trace[mask_t] + 1.0)
+    qw[mask_t] = 0.25 / s
+    qx[mask_t] = (m21[mask_t] - m12[mask_t]) * s
+    qy[mask_t] = (m02[mask_t] - m20[mask_t]) * s
+    qz[mask_t] = (m10[mask_t] - m01[mask_t]) * s
+
+    rem = ~mask_t
+    mask_x = rem & (m00 >= m11) & (m00 >= m22)
+    s = 2.0 * np.sqrt(1.0 + m00[mask_x] - m11[mask_x] - m22[mask_x])
+    qw[mask_x] = (m21[mask_x] - m12[mask_x]) / s
+    qx[mask_x] = 0.25 * s
+    qy[mask_x] = (m01[mask_x] + m10[mask_x]) / s
+    qz[mask_x] = (m02[mask_x] + m20[mask_x]) / s
+
+    rem2 = rem & ~mask_x
+    mask_y = rem2 & (m11 >= m22)
+    s = 2.0 * np.sqrt(1.0 + m11[mask_y] - m00[mask_y] - m22[mask_y])
+    qw[mask_y] = (m02[mask_y] - m20[mask_y]) / s
+    qx[mask_y] = (m01[mask_y] + m10[mask_y]) / s
+    qy[mask_y] = 0.25 * s
+    qz[mask_y] = (m12[mask_y] + m21[mask_y]) / s
+
+    mask_z = rem2 & ~mask_y
+    s = 2.0 * np.sqrt(1.0 + m22[mask_z] - m00[mask_z] - m11[mask_z])
+    qw[mask_z] = (m10[mask_z] - m01[mask_z]) / s
+    qx[mask_z] = (m02[mask_z] + m20[mask_z]) / s
+    qy[mask_z] = (m12[mask_z] + m21[mask_z]) / s
+    qz[mask_z] = 0.25 * s
+
+    q = np.stack([qw, qx, qy, qz], axis=1)
+    q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-8)
+    return np.clip(np.rint(q * 128.0 + 128.0), 0, 255).astype(np.uint8)
+
+
+def generate_gaussian_splat(proxy_path, num_splats=450000):
     """
-    Converts the generated _proxy.glb mesh into a colored 3D Gaussian Splat
-    representation (.splat, 32 bytes per splat, gsplat OpenCV Y-down convention)
-    by area-weighted surface sampling so the 3DGS and Hybrid tabs work without
-    manually loading a separate .splat/.ply asset.
+    Converts the generated _proxy.glb mesh into a colored anisotropic Gaussian
+    splat (.splat, 32 bytes/splat, gsplat OpenCV Y-down) via area-weighted
+    surface sampling + face normals. Desktop UI prefers the client 2DGS
+    converter; this file remains the Core/export fallback.
     """
     if not proxy_path or not os.path.exists(proxy_path):
         return None
@@ -341,29 +521,49 @@ def generate_gaussian_splat(proxy_path, num_splats=100000):
         counts = np.maximum(1, np.round(num_splats * areas / total_area).astype(int))
         all_pts = []
         all_rgba = []
+        all_normals = []
         for g, cnt in zip(geoms, counts):
-            sampled = trimesh.sample.sample_surface(g, int(cnt), sample_color=True)
+            mat = getattr(getattr(g, "visual", None), "material", None)
+            if mat is not None and not hasattr(mat, "image") and hasattr(mat, "to_simple"):
+                try:
+                    g.visual.material = mat.to_simple()
+                except Exception:
+                    pass
+            try:
+                sampled = trimesh.sample.sample_surface(g, int(cnt), sample_color=True)
+            except (TypeError, AttributeError):
+                sampled = trimesh.sample.sample_surface(g, int(cnt))
             pts = np.asarray(sampled[0], dtype=np.float32)
+            face_idx = np.asarray(sampled[1], dtype=np.int64)
             colors = sampled[2] if len(sampled) > 2 and sampled[2] is not None else None
             if colors is None or len(colors) != len(pts):
-                rgba = np.full((len(pts), 4), [200, 210, 215, 240], dtype=np.uint8)
+                rgba = np.full((len(pts), 4), [200, 210, 215, 250], dtype=np.uint8)
             else:
                 rgba = np.asarray(colors, dtype=np.uint8)
+                if rgba.ndim == 1:
+                    rgba = np.repeat(rgba.reshape(-1, 1), 3, axis=1)
                 if rgba.shape[1] == 3:
-                    alpha = np.full((len(pts), 1), 240, dtype=np.uint8)
+                    alpha = np.full((len(pts), 1), 250, dtype=np.uint8)
                     rgba = np.hstack([rgba, alpha])
                 else:
-                    rgba[:, 3] = 240
+                    rgba[:, 3] = 250
+            face_normals = np.asarray(g.face_normals, dtype=np.float64)
+            if face_idx.size and face_normals.size:
+                face_idx = np.clip(face_idx, 0, len(face_normals) - 1)
+                normals = face_normals[face_idx]
+            else:
+                normals = np.tile(np.array([[0.0, 1.0, 0.0]]), (len(pts), 1))
             all_pts.append(pts)
             all_rgba.append(rgba)
+            all_normals.append(normals)
 
         pts = np.vstack(all_pts)
         rgba = np.vstack(all_rgba)
+        normals = np.vstack(all_normals)
         n = len(pts)
         if n == 0:
             return None
 
-        # Center at bounding box and convert glTF/Three.js Y-up to gsplat OpenCV Y-down
         bbox_min = pts.min(axis=0)
         bbox_max = pts.max(axis=0)
         center = (bbox_min + bbox_max) * 0.5
@@ -374,8 +574,15 @@ def generate_gaussian_splat(proxy_path, num_splats=100000):
         pos_cv[:, 2] = -rel[:, 2]
 
         max_dim = float(np.max(bbox_max - bbox_min))
-        iso_scale = float(np.sqrt(total_area / (n * np.pi)) * 1.15)
-        iso_scale = float(np.clip(iso_scale, max(max_dim * 0.0012, 0.003), max(max_dim * 0.0085, 0.015)))
+        # Anisotropic disc: in-plane scale from local spacing, thin along normal.
+        plane = float(np.sqrt(total_area / max(n, 1)) * 0.55)
+        plane = float(np.clip(plane, max(max_dim * 0.0005, 0.0015), max(max_dim * 0.006, 0.012)))
+        thin = float(np.clip(plane * 0.12, max_dim * 0.00015, plane * 0.2))
+        scales = np.empty((n, 3), dtype="<f4")
+        scales[:, 0] = plane
+        scales[:, 1] = plane
+        scales[:, 2] = thin
+        rot = _basis_quat_bytes_y_down(normals)
 
         dtype = np.dtype([
             ("pos", "<f4", 3),
@@ -385,13 +592,13 @@ def generate_gaussian_splat(proxy_path, num_splats=100000):
         ])
         records = np.empty(n, dtype=dtype)
         records["pos"] = pos_cv
-        records["scale"] = iso_scale
+        records["scale"] = scales
         records["rgba"] = rgba
-        records["rot"] = np.array([255, 128, 128, 128], dtype=np.uint8)
+        records["rot"] = rot
 
         with open(splat_path, "wb") as f:
             f.write(records.tobytes())
-        print(f"[Core Python] Generated 3DGS proxy splat ({n} splats): {splat_path}")
+        print(f"[Core Python] Generated anisotropic 3DGS proxy splat ({n} splats): {splat_path}")
         return splat_path
     except Exception as e:
         print(f"[Core Python] Warning: 3DGS splat conversion failed: {e}")
@@ -811,8 +1018,12 @@ def _analyze_usd_stage_inner(file_path, target_bpp="5", target_steps="150", unpa
                 "prim_count": len(manifest.get("prims") or []),
                 "up_axis": manifest.get("up_axis"),
                 "meters_per_unit": manifest.get("meters_per_unit"),
+                "total_surface_area_m2": manifest.get("total_surface_area_m2"),
+                "total_volume_m3": manifest.get("total_volume_m3"),
                 "integrity": manifest.get("integrity"),
             }
+            telemetry["total_surface_area_m2"] = manifest.get("total_surface_area_m2", 0.0)
+            telemetry["total_volume_m3"] = manifest.get("total_volume_m3", 0.0)
             telemetry["twin_manifest_path"] = layer_paths.get("twin_manifest_path", "")
             telemetry["annotations_usda"] = layer_paths.get("annotations_usda", "")
             telemetry["composed_usda"] = layer_paths.get("composed_usda", "")
@@ -824,6 +1035,13 @@ def _analyze_usd_stage_inner(file_path, target_bpp="5", target_steps="150", unpa
                     "status": z.get("status"),
                     "prim_count": len(z.get("prim_paths") or []),
                     "bbox": z.get("bbox"),
+                    "bbox_m": z.get("bbox_m"),
+                    "surface_area_m2": z.get("surface_area_m2", 0.0),
+                    "floor_area_m2": z.get("floor_area_m2", 0.0),
+                    "wall_area_m2": z.get("wall_area_m2", 0.0),
+                    "ceiling_area_m2": z.get("ceiling_area_m2", 0.0),
+                    "footprint_m2": z.get("footprint_m2", 0.0),
+                    "volume_m3": z.get("volume_m3", 0.0),
                 }
                 for z in (manifest.get("zones") or [])
             ]

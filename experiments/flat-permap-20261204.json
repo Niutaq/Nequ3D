@@ -1,0 +1,198 @@
+{
+  "repeat": "bench-20261204-132328",
+  "note": "Per-map metrics recomputed from PNG pairs; PSNR RGB MSE; SSIM luma 8x8 BT.601 (approx Core).",
+  "by_bpp": {
+    "2": {
+      "maps": {
+        "texgen_0.png": {
+          "psnr_db": 26.61,
+          "ssim": 0.7014,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_1.png": {
+          "psnr_db": 27.01,
+          "ssim": 0.6925,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_2.png": {
+          "psnr_db": 26.7,
+          "ssim": 0.74,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_3.png": {
+          "psnr_db": 27.16,
+          "ssim": 0.7277,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_4.png": {
+          "psnr_db": 24.47,
+          "ssim": 0.7389,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_5.png": {
+          "psnr_db": 22.69,
+          "ssim": 0.9181,
+          "w": 512,
+          "h": 512
+        },
+        "texgen_6.png": {
+          "psnr_db": 28.34,
+          "ssim": 0.7213,
+          "w": 512,
+          "h": 512
+        }
+      },
+      "mean_psnr_db": 26.14,
+      "mean_ssim": 0.7486
+    },
+    "4": {
+      "maps": {
+        "texgen_0.png": {
+          "psnr_db": 27.78,
+          "ssim": 0.7224,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_1.png": {
+          "psnr_db": 27.9,
+          "ssim": 0.7018,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_2.png": {
+          "psnr_db": 28.03,
+          "ssim": 0.7576,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_3.png": {
+          "psnr_db": 28.57,
+          "ssim": 0.7467,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_4.png": {
+          "psnr_db": 26.35,
+          "ssim": 0.7879,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_5.png": {
+          "psnr_db": 24.74,
+          "ssim": 0.946,
+          "w": 512,
+          "h": 512
+        },
+        "texgen_6.png": {
+          "psnr_db": 31.97,
+          "ssim": 0.9045,
+          "w": 512,
+          "h": 512
+        }
+      },
+      "mean_psnr_db": 27.91,
+      "mean_ssim": 0.7953
+    },
+    "5": {
+      "maps": {
+        "texgen_0.png": {
+          "psnr_db": 27.83,
+          "ssim": 0.7467,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_1.png": {
+          "psnr_db": 28.59,
+          "ssim": 0.7778,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_2.png": {
+          "psnr_db": 28.11,
+          "ssim": 0.7341,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_3.png": {
+          "psnr_db": 29.52,
+          "ssim": 0.8112,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_4.png": {
+          "psnr_db": 27.11,
+          "ssim": 0.8156,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_5.png": {
+          "psnr_db": 28.35,
+          "ssim": 0.9813,
+          "w": 512,
+          "h": 512
+        },
+        "texgen_6.png": {
+          "psnr_db": 32.3,
+          "ssim": 0.7425,
+          "w": 512,
+          "h": 512
+        }
+      },
+      "mean_psnr_db": 28.83,
+      "mean_ssim": 0.8013
+    },
+    "6": {
+      "maps": {
+        "texgen_0.png": {
+          "psnr_db": 28.46,
+          "ssim": 0.7791,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_1.png": {
+          "psnr_db": 29.6,
+          "ssim": 0.8066,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_2.png": {
+          "psnr_db": 29.43,
+          "ssim": 0.8135,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_3.png": {
+          "psnr_db": 29.08,
+          "ssim": 0.7948,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_4.png": {
+          "psnr_db": 27.29,
+          "ssim": 0.8002,
+          "w": 2048,
+          "h": 2048
+        },
+        "texgen_5.png": {
+          "psnr_db": 28.04,
+          "ssim": 0.9782,
+          "w": 512,
+          "h": 512
+        },
+        "texgen_6.png": {
+          "psnr_db": 34.2,
+          "ssim": 0.8204,
+          "w": 512,
+          "h": 512
+        }
+      },
+      "mean_psnr_db": 29.44,
+      "mean_ssim": 0.8275
+    }
+  }
+}

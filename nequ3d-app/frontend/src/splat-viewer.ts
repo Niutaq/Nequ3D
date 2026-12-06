@@ -102,8 +102,8 @@ function buildTextureSampler(material: Material | undefined): {
   // In glTF / Three.js GLTFLoader, texture.flipY is false (v=0 is top of image).
   const flipY = mat?.map?.flipY === true;
 
-  // 1024px cap preserves crisp architectural details at 4x faster pixel readback & memory footprint.
-  const scale = Math.min(1, 1024 / Math.max(rawW, rawH));
+  // 2048px keeps facade / interior texture detail without blowing memory on 8K atlases.
+  const scale = Math.min(1, 2048 / Math.max(rawW, rawH));
   const width = Math.max(1, Math.round(rawW * scale));
   const height = Math.max(1, Math.round(rawH * scale));
   try {
@@ -112,6 +112,8 @@ function buildTextureSampler(material: Material | undefined): {
     canvas.height = height;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return { sampler: null, fallbackColor };
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, width, height);
     const data = ctx.getImageData(0, 0, width, height).data;
     return { sampler: { data, width, height, flipY }, fallbackColor };
@@ -134,7 +136,13 @@ function getModelRoot(modelScene: any): Object3D | null {
 }
 
 function isInternalHelperMesh(mesh: Mesh, modelScene: any): boolean {
-  if (mesh.name === SECTION_HELPER_NAME) return true;
+  if (
+    mesh.name === SECTION_HELPER_NAME ||
+    mesh.name.startsWith("__nequ3d_") ||
+    Boolean(mesh.parent?.name?.startsWith("__nequ3d_"))
+  ) {
+    return true;
+  }
   if (modelScene?.bakedShadows?.has?.(mesh)) return true;
   if (
     modelScene?.shadow &&

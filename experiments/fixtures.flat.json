@@ -1,0 +1,11 @@
+{
+  "description": "Flat series only. Keep separate from the historical outbuilding case study.",
+  "assets": [
+    {
+      "id": "Flat",
+      "path": "data/objects/Flat.usdz",
+      "sha256": "9aeeda514b8c9c214a6dd639b044e3b3a9b7c419487056fa3e18412e5472a0c8",
+      "notes": "Seven PNG maps: five 2048x2048 and two 512x512."
+    }
+  ]
+}

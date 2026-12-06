@@ -1,0 +1,271 @@
+{
+  "asset": "Flat.usdz",
+  "sha256": "9aeeda514b8c9c214a6dd639b044e3b3a9b7c419487056fa3e18412e5472a0c8",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4060 Ti",
+    "available": true,
+    "driver": "621.47",
+    "memory_total_mb": 8188.0
+  },
+  "steps": 500,
+  "runs": [
+    {
+      "source": "run-20261204-131538.json",
+      "bpp": 2,
+      "psnr_db": 25.98,
+      "ssim": 0.7646,
+      "ntc_bytes": {
+        "0/texgen_0.png": 847128,
+        "0/texgen_1.png": 844640,
+        "0/texgen_2.png": 887664,
+        "0/texgen_3.png": 867564,
+        "0/texgen_4.png": 843152,
+        "0/texgen_5.png": 74660,
+        "0/texgen_6.png": 68784
+      },
+      "size_mib": 4.228202819824219
+    },
+    {
+      "source": "run-20261204-131538.json",
+      "bpp": 4,
+      "psnr_db": 27.8,
+      "ssim": 0.7812,
+      "ntc_bytes": {
+        "0/texgen_0.png": 1829504,
+        "0/texgen_1.png": 1745324,
+        "0/texgen_2.png": 1808508,
+        "0/texgen_3.png": 1798060,
+        "0/texgen_4.png": 1845012,
+        "0/texgen_5.png": 142936,
+        "0/texgen_6.png": 133576
+      },
+      "size_mib": 8.871955871582031
+    },
+    {
+      "source": "run-20261204-131538.json",
+      "bpp": 5,
+      "psnr_db": 27.97,
+      "ssim": 0.7793,
+      "ntc_bytes": {
+        "0/texgen_0.png": 2430332,
+        "0/texgen_1.png": 2339432,
+        "0/texgen_2.png": 2370532,
+        "0/texgen_3.png": 2423160,
+        "0/texgen_4.png": 2419176,
+        "0/texgen_5.png": 179184,
+        "0/texgen_6.png": 161008
+      },
+      "size_mib": 11.751960754394531
+    },
+    {
+      "source": "run-20261204-131538.json",
+      "bpp": 6,
+      "psnr_db": 29.57,
+      "ssim": 0.8276,
+      "ntc_bytes": {
+        "0/texgen_0.png": 3074968,
+        "0/texgen_1.png": 2908240,
+        "0/texgen_2.png": 3063692,
+        "0/texgen_3.png": 2995216,
+        "0/texgen_4.png": 3055876,
+        "0/texgen_5.png": 232724,
+        "0/texgen_6.png": 224932
+      },
+      "size_mib": 14.83502197265625
+    },
+    {
+      "source": "run-20261204-131941.json",
+      "bpp": 2,
+      "psnr_db": 25.96,
+      "ssim": 0.7698,
+      "ntc_bytes": {
+        "0/texgen_0.png": 891832,
+        "0/texgen_1.png": 887688,
+        "0/texgen_2.png": 887416,
+        "0/texgen_3.png": 874840,
+        "0/texgen_4.png": 816452,
+        "0/texgen_5.png": 74660,
+        "0/texgen_6.png": 66060
+      },
+      "size_mib": 4.290531158447266
+    },
+    {
+      "source": "run-20261204-131941.json",
+      "bpp": 4,
+      "psnr_db": 28.18,
+      "ssim": 0.7798,
+      "ntc_bytes": {
+        "0/texgen_0.png": 1717880,
+        "0/texgen_1.png": 1742516,
+        "0/texgen_2.png": 1729308,
+        "0/texgen_3.png": 1752592,
+        "0/texgen_4.png": 1845780,
+        "0/texgen_5.png": 142004,
+        "0/texgen_6.png": 118520
+      },
+      "size_mib": 8.629417419433594
+    },
+    {
+      "source": "run-20261204-131941.json",
+      "bpp": 5,
+      "psnr_db": 28.59,
+      "ssim": 0.774,
+      "ntc_bytes": {
+        "0/texgen_0.png": 2392640,
+        "0/texgen_1.png": 2355216,
+        "0/texgen_2.png": 2393348,
+        "0/texgen_3.png": 2435448,
+        "0/texgen_4.png": 2414028,
+        "0/texgen_5.png": 182740,
+        "0/texgen_6.png": 167884
+      },
+      "size_mib": 11.769584655761719
+    },
+    {
+      "source": "run-20261204-131941.json",
+      "bpp": 6,
+      "psnr_db": 29.9,
+      "ssim": 0.8274,
+      "ntc_bytes": {
+        "0/texgen_0.png": 3024476,
+        "0/texgen_1.png": 3052460,
+        "0/texgen_2.png": 2826004,
+        "0/texgen_3.png": 3024180,
+        "0/texgen_4.png": 3031380,
+        "0/texgen_5.png": 236620,
+        "0/texgen_6.png": 210392
+      },
+      "size_mib": 14.691841125488281
+    },
+    {
+      "source": "run-20261204-132328.json",
+      "bpp": 2,
+      "psnr_db": 26.14,
+      "ssim": 0.7486,
+      "ntc_bytes": {
+        "0/texgen_0.png": 856952,
+        "0/texgen_1.png": 849736,
+        "0/texgen_2.png": 831660,
+        "0/texgen_3.png": 845052,
+        "0/texgen_4.png": 830208,
+        "0/texgen_5.png": 74660,
+        "0/texgen_6.png": 70196
+      },
+      "size_mib": 4.15655517578125
+    },
+    {
+      "source": "run-20261204-132328.json",
+      "bpp": 4,
+      "psnr_db": 27.91,
+      "ssim": 0.7953,
+      "ntc_bytes": {
+        "0/texgen_0.png": 1807064,
+        "0/texgen_1.png": 1849636,
+        "0/texgen_2.png": 1770356,
+        "0/texgen_3.png": 1810048,
+        "0/texgen_4.png": 1821784,
+        "0/texgen_5.png": 141536,
+        "0/texgen_6.png": 131168
+      },
+      "size_mib": 8.899299621582031
+    },
+    {
+      "source": "run-20261204-132328.json",
+      "bpp": 5,
+      "psnr_db": 28.83,
+      "ssim": 0.8013,
+      "ntc_bytes": {
+        "0/texgen_0.png": 2392892,
+        "0/texgen_1.png": 2404288,
+        "0/texgen_2.png": 2384880,
+        "0/texgen_3.png": 2358664,
+        "0/texgen_4.png": 2395832,
+        "0/texgen_5.png": 184252,
+        "0/texgen_6.png": 164612
+      },
+      "size_mib": 11.716289520263672
+    },
+    {
+      "source": "run-20261204-132328.json",
+      "bpp": 6,
+      "psnr_db": 29.44,
+      "ssim": 0.8275,
+      "ntc_bytes": {
+        "0/texgen_0.png": 3075660,
+        "0/texgen_1.png": 3007320,
+        "0/texgen_2.png": 2997640,
+        "0/texgen_3.png": 3007584,
+        "0/texgen_4.png": 3050092,
+        "0/texgen_5.png": 232904,
+        "0/texgen_6.png": 222036
+      },
+      "size_mib": 14.870868682861328
+    }
+  ],
+  "profiles": [
+    {
+      "bpp": 2,
+      "n": 3,
+      "size_mib": {
+        "mean": 4.225096384684245,
+        "sample_sd": 0.06704199010538305
+      },
+      "psnr_db": {
+        "mean": 26.026666666666667,
+        "sample_sd": 0.09865765724632489
+      },
+      "ssim": {
+        "mean": 0.761,
+        "sample_sd": 0.01104898185354649
+      }
+    },
+    {
+      "bpp": 4,
+      "n": 3,
+      "size_mib": {
+        "mean": 8.800224304199219,
+        "sample_sd": 0.14855357309239905
+      },
+      "psnr_db": {
+        "mean": 27.963333333333335,
+        "sample_sd": 0.19553345834749905
+      },
+      "ssim": {
+        "mean": 0.7854333333333333,
+        "sample_sd": 0.008573408501484874
+      }
+    },
+    {
+      "bpp": 5,
+      "n": 3,
+      "size_mib": {
+        "mean": 11.74594497680664,
+        "sample_sd": 0.027152072700422327
+      },
+      "psnr_db": {
+        "mean": 28.46333333333333,
+        "sample_sd": 0.4437717130838031
+      },
+      "ssim": {
+        "mean": 0.7848666666666667,
+        "sample_sd": 0.014476302474504094
+      }
+    },
+    {
+      "bpp": 6,
+      "n": 3,
+      "size_mib": {
+        "mean": 14.799243927001953,
+        "sample_sd": 0.09472469576552152
+      },
+      "psnr_db": {
+        "mean": 29.636666666666667,
+        "sample_sd": 0.23713568549109745
+      },
+      "ssim": {
+        "mean": 0.8275,
+        "sample_sd": 9.999999999998899e-05
+      }
+    }
+  ]
+}

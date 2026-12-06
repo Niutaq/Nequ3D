@@ -50,6 +50,34 @@ def write_annotations_layer(
         lines.append(
             f'            custom string nequ3d:primPaths = "{_escape_usda_string(prim_paths)}"'
         )
+        if zone.get("surface_area_m2") is not None:
+            lines.append(
+                f"            custom double nequ3d:surfaceAreaM2 = {float(zone.get('surface_area_m2') or 0.0)}"
+            )
+        if zone.get("floor_area_m2") is not None:
+            lines.append(
+                f"            custom double nequ3d:floorAreaM2 = {float(zone.get('floor_area_m2') or 0.0)}"
+            )
+        if zone.get("wall_area_m2") is not None:
+            lines.append(
+                f"            custom double nequ3d:wallAreaM2 = {float(zone.get('wall_area_m2') or 0.0)}"
+            )
+        if zone.get("ceiling_area_m2") is not None:
+            lines.append(
+                f"            custom double nequ3d:ceilingAreaM2 = {float(zone.get('ceiling_area_m2') or 0.0)}"
+            )
+        if zone.get("footprint_m2") is not None:
+            lines.append(
+                f"            custom double nequ3d:footprintM2 = {float(zone.get('footprint_m2') or 0.0)}"
+            )
+        if zone.get("volume_m3") is not None:
+            lines.append(
+                f"            custom double nequ3d:volumeM3 = {float(zone.get('volume_m3') or 0.0)}"
+            )
+        if zone.get("priority"):
+            lines.append(
+                f'            custom string nequ3d:priority = "{_escape_usda_string(str(zone["priority"]))}"'
+            )
         bbox = zone.get("bbox") or {}
         if bbox.get("min") and bbox.get("max"):
             mn = bbox["min"]
