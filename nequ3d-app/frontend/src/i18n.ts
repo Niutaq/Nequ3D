@@ -48,6 +48,8 @@ export const content = {
     sizeLarge: "Large text",
     hybridNote: "",
     hybridWaiting: "Requires mesh and .splat / .ply file",
+    splatLoading: "Loading 3DGS…",
+    hybridLoading: "Loading Hybrid (Mesh + 3DGS)…",
     qualityBypassed:
       "NTC quality view hidden because texture compression was bypassed.",
     geometryOnly:
@@ -254,6 +256,8 @@ export const content = {
     sizeLarge: "Duży tekst",
     hybridNote: "",
     hybridWaiting: "Wymagana siatka oraz plik .splat / .ply",
+    splatLoading: "Ładowanie 3DGS…",
+    hybridLoading: "Ładowanie widoku hybrydowego (Siatka + 3DGS)…",
     qualityBypassed:
       "Widok jakości NTC ukryty, ponieważ kompresja tekstur została pominięta.",
     geometryOnly:

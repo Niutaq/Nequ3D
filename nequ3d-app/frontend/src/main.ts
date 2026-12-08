@@ -503,19 +503,29 @@ style.textContent = `
 
   .viewer-chrome {
     position: absolute; top: 14px; left: 14px; right: 14px;
-    display: flex; align-items: center; gap: 10px; z-index: 20; pointer-events: none;
+    display: flex; align-items: center; flex-wrap: wrap; row-gap: 8px; column-gap: 8px; z-index: 20; pointer-events: none;
   }
   .viewer-chrome > * { pointer-events: auto; }
-  .viewer-tabs {
-    display: flex; align-items: center; gap: 3px;
-    background: var(--glass); backdrop-filter: blur(14px);
-    border: 1px solid var(--border-color); border-radius: 999px; padding: 5px;
+  .viewer-chrome-meta {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
   }
+  .viewer-tabs {
+    display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+    max-width: 100%; overflow-x: auto; scrollbar-width: none;
+    background: var(--glass); backdrop-filter: blur(14px);
+    border: 1px solid var(--border-color); border-radius: 999px; padding: 4px;
+  }
+  .viewer-tabs::-webkit-scrollbar { display: none; }
   .view-tab {
     background: transparent; border: none; color: var(--text-muted);
-    padding: 9px 16px; font-family: var(--font-sans); font-size: 0.8rem;
+    padding: 7px 12px; font-family: var(--font-sans); font-size: 0.8rem;
     font-weight: 600; letter-spacing: 0.02em; cursor: pointer;
-    transition: color 0.2s, background 0.2s; border-radius: 999px;
+    white-space: nowrap; flex-shrink: 0;
+    border-radius: 999px;
   }
   .view-tab.active { color: var(--accent-contrast); background: var(--accent-solid); font-weight: 700; }
   .view-tab:hover:not(.active) { color: var(--text-main); background: var(--bg-surface-hover); }
@@ -551,19 +561,18 @@ style.textContent = `
   .tool-sep { width: 1px; height: 22px; background: var(--border-color); margin: 0 4px; }
 
   .dims-badge {
-    margin-left: auto;
     background: var(--glass); backdrop-filter: blur(14px);
     border: 1px solid var(--border-color); border-radius: 999px;
-    padding: 8px 14px; font-family: var(--font-mono); font-size: 0.8rem;
+    padding: 7px 12px; font-family: var(--font-mono); font-size: 0.78rem;
     color: var(--accent-teal); font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
   }
 
   .fps-pill {
     background: var(--glass); backdrop-filter: blur(14px);
     border: 1px solid var(--border-color); border-radius: 999px;
-    padding: 8px 14px; font-family: var(--font-mono); font-size: 0.8rem;
-    color: var(--accent-teal); font-weight: 700;
-    min-width: 78px; text-align: center; font-variant-numeric: tabular-nums;
+    padding: 7px 11px; font-family: var(--font-mono); font-size: 0.78rem;
+    color: var(--accent-teal); font-weight: 700; white-space: nowrap;
+    min-width: 72px; text-align: center; font-variant-numeric: tabular-nums;
   }
 
   .section-rail {
@@ -754,8 +763,20 @@ style.textContent = `
   .pin-kind-chip.repair { border-color: rgba(245, 158, 11, 0.45); color: var(--accent-warm); }
   .pin-kind-chip.replace { border-color: rgba(239, 68, 68, 0.4); color: #ef4444; }
   .measure-row.pin-row {
-    flex-wrap: wrap;
-    align-items: flex-start;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .pin-row-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+  .pin-row-head .measure-del-btn {
+    flex-shrink: 0;
   }
   .heatmap-block-compact summary {
     list-style: none;
@@ -1764,8 +1785,10 @@ function initUI(): void {
             <button id="btn-rot-z" class="view-tab" title="Rotate Z">Z</button>
             <button id="btn-top-view" class="view-tab" data-i18n="topViewBtn"></button>
           </div>
-          <div id="dims-badge" class="dims-badge" hidden></div>
-          <div id="fps-counter" class="fps-pill">0 FPS</div>
+          <div class="viewer-chrome-meta">
+            <div id="dims-badge" class="dims-badge" hidden></div>
+            <div id="fps-counter" class="fps-pill">0 FPS</div>
+          </div>
         </div>
 
         <div id="viewer-placeholder" class="viewer-placeholder">
@@ -1774,9 +1797,10 @@ function initUI(): void {
 
         <model-viewer id="viewer-usd" class="viewer-layer" style="display: none;" camera-controls exposure="1.05" shadow-intensity="0.45" interaction-prompt="none"></model-viewer>
         <div id="viewer-splat" class="viewer-layer" style="display: none; width: 100%; height: 100%; background: var(--bg-base);"></div>
-        <div id="viewer-hybrid" class="viewer-layer" style="display: none; width: 100%; height: 100%; position: relative;">
+        <div id="viewer-hybrid" class="viewer-layer" style="display: none; width: 100%; height: 100%;">
           <model-viewer id="viewer-hybrid-mesh" class="viewer-layer" style="position:absolute; inset:0; width:100%; height:100%;" camera-controls exposure="1.05" shadow-intensity="0.45" interaction-prompt="none"></model-viewer>
           <div id="viewer-hybrid-splat" style="position:absolute; inset:0; pointer-events:none; background: var(--bg-base);"></div>
+          <div id="hybrid-loading" class="measure-hint" style="display:none; position:absolute; inset:0; z-index:15; align-items:center; justify-content:center; background: rgba(7, 9, 11, 0.55); pointer-events:none;"></div>
           <div id="hybrid-divider" class="comp-divider"></div>
           <div class="telemetry-label" style="position: absolute; top: 70px; left: 18px; z-index: 20; background: var(--glass); backdrop-filter: blur(8px); border-radius: 999px; padding: 6px 12px; pointer-events: none; border: 1px solid var(--border-color);">MESH</div>
           <div class="telemetry-label" style="position: absolute; top: 70px; right: 18px; z-index: 20; background: var(--glass); backdrop-filter: blur(8px); border-radius: 999px; padding: 6px 12px; pointer-events: none; border: 1px solid var(--border-color);">3DGS</div>
@@ -2666,10 +2690,22 @@ function latestAnnotationSaveTime(): string {
   return "";
 }
 
+let lastPinRenderAsset = "";
+let lastPinRenderCount = 0;
+
 function renderPinList(items: PinNote[]): void {
   const list = getEl<HTMLDivElement>("pin-list");
+  const assetKey = currentAbsolutePath || "__none__";
+  const assetChanged = assetKey !== lastPinRenderAsset;
+  const prevCount = assetChanged ? 0 : lastPinRenderCount;
+  const prevScrollTop = assetChanged ? 0 : list.scrollTop;
+
+  lastPinRenderAsset = assetKey;
+  lastPinRenderCount = items.length;
+
   if (!items.length) {
     list.innerHTML = `<div class="measure-hint" data-i18n="pinsEmpty">${IntLayer.t.pinsEmpty}</div>`;
+    list.scrollTop = 0;
     return;
   }
   const delTitle = IntLayer.currentLang === "pl" ? "Usuń notatkę" : "Delete note";
@@ -2684,9 +2720,11 @@ function renderPinList(items: PinNote[]): void {
       const created = formatPinTime(p.createdAt);
       return `
       <div class="measure-row pin-row">
-        <span style="color:var(--accent-warm);font-weight:700;flex-shrink:0;">P${p.id}</span>
-        <span class="measure-text" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
-        <button type="button" class="measure-del-btn" data-pin-del="${p.id}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
+        <div class="pin-row-head">
+          <span style="color:var(--accent-warm);font-weight:700;flex-shrink:0;">P${p.id}</span>
+          <span class="measure-text" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
+          <button type="button" class="measure-del-btn" data-pin-del="${p.id}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
+        </div>
         <div class="pin-meta">
           <span class="pin-kind-chip ${escapeHtml(kind)}">${escapeHtml(pinKindLabel(kind))}</span>
           ${created ? `<span>${escapeHtml(created)}</span>` : ""}
@@ -2704,7 +2742,14 @@ function renderPinList(items: PinNote[]): void {
       if (Number.isFinite(id)) removePinNote(id);
     });
   });
-  list.scrollTop = list.scrollHeight;
+
+  if (assetChanged) {
+    list.scrollTop = 0;
+  } else if (items.length > prevCount) {
+    list.scrollTop = list.scrollHeight;
+  } else {
+    list.scrollTop = prevScrollTop;
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -3726,7 +3771,9 @@ async function hydrateHybridMeshMaterial(
 function nextPaint(): Promise<void> {
   return new Promise((resolve) => {
     requestAnimationFrame(() => {
-      window.setTimeout(resolve, 0);
+      requestAnimationFrame(() => {
+        window.setTimeout(resolve, 0);
+      });
     });
   });
 }
@@ -3741,20 +3788,24 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   const qualityLayer = getEl<HTMLDivElement>("viewer-quality");
   const splatHost = getEl<HTMLDivElement>("viewer-splat");
   const hybridHost = getEl<HTMLDivElement>("viewer-hybrid");
+  const hybridLoading = getEl<HTMLDivElement>("hybrid-loading");
   const placeholder = getEl<HTMLDivElement>("viewer-placeholder");
 
-  [
-    getEl<HTMLButtonElement>("tab-mesh"),
-    getEl<HTMLButtonElement>("tab-quality"),
-    getEl<HTMLButtonElement>("tab-splat"),
-    getEl<HTMLButtonElement>("tab-hybrid"),
-  ].forEach((tab) => tab.classList.remove("active"));
+  const tabByMode: Record<ViewerMode, HTMLButtonElement> = {
+    mesh: getEl<HTMLButtonElement>("tab-mesh"),
+    quality: getEl<HTMLButtonElement>("tab-quality"),
+    splat: getEl<HTMLButtonElement>("tab-splat"),
+    hybrid: getEl<HTMLButtonElement>("tab-hybrid"),
+  };
+  Object.values(tabByMode).forEach((tab) => tab.classList.remove("active"));
+  tabByMode[mode].classList.add("active");
 
   [viewerUSD, qualityLayer, splatHost, hybridHost, placeholder].forEach(
     (layer) => {
       layer.style.display = "none";
     },
   );
+  hybridLoading.style.display = "none";
 
   if (mode !== "splat" && mode !== "hybrid") {
     await unmountSplatViewer();
@@ -3762,7 +3813,6 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "mesh") {
-    getEl<HTMLButtonElement>("tab-mesh").classList.add("active");
     const hasMesh = Boolean(viewerUSD.src);
     viewerUSD.style.display = hasMesh ? "block" : "none";
     if (hasMesh) triggerViewerBlurEnter(viewerUSD);
@@ -3773,10 +3823,8 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "quality") {
-    getEl<HTMLButtonElement>("tab-quality").classList.add("active");
     if (qualityAvailable) {
       qualityLayer.style.display = "block";
-      triggerViewerBlurEnter(qualityLayer);
       syncComparisonLayout();
       if (pendingQualitySpec) {
         const key = `${pendingQualitySpec.glbUrl}|${pendingQualitySpec.originalUrl}|${pendingQualitySpec.reconstructedUrl}`;
@@ -3798,11 +3846,9 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "splat") {
-    getEl<HTMLButtonElement>("tab-splat").classList.add("active");
     if (!navHudUserToggled) setNavHudVisible(true);
-    splatHost.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">Loading 3DGS…</div>`;
+    splatHost.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">${escapeHtml(IntLayer.t.splatLoading)}</div>`;
     splatHost.style.display = "block";
-    triggerViewerBlurEnter(splatHost);
     // Yield to browser paint before reading textures / launching worker (keeps INP < 10 ms)
     await nextPaint();
     if (seq !== tabSwitchSeq) return;
@@ -3828,7 +3874,6 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "hybrid") {
-    getEl<HTMLButtonElement>("tab-hybrid").classList.add("active");
     const meshViewer = getEl("viewer-hybrid-mesh") as any;
     const meshSrc = viewerUSD.src;
     if (!meshSrc) {
@@ -3836,13 +3881,15 @@ async function switchTab(mode: ViewerMode): Promise<void> {
       return;
     }
     hybridHost.style.display = "block";
-    triggerViewerBlurEnter(hybridHost);
+    hybridLoading.textContent = IntLayer.t.hybridLoading;
+    hybridLoading.style.display = "flex";
     syncHybridLayout();
     await nextPaint();
     if (seq !== tabSwitchSeq) return;
     const source = await resolveSplatSource(viewerUSD);
     if (seq !== tabSwitchSeq) return;
     if (!source) {
+      hybridLoading.style.display = "none";
       hybridHost.style.display = "none";
       showSplatFallback(placeholder, IntLayer.t.hybridWaiting);
       return;
@@ -3882,6 +3929,10 @@ async function switchTab(mode: ViewerMode): Promise<void> {
       );
     } catch (e) {
       console.error("[Nequ3D] Hybrid 3DGS mount failed", e);
+    } finally {
+      if (seq === tabSwitchSeq) {
+        hybridLoading.style.display = "none";
+      }
     }
   }
 }
@@ -5759,12 +5810,18 @@ function downloadDataUrl(filename: string, dataUrl: string): void {
 function humanizeTwinEventType(raw: string, isPl: boolean): string {
   const key = raw.toLowerCase();
   const map: Record<string, [string, string]> = {
+    "ai.evaluated": ["AI evaluated", "Ocena AI"],
     "advice.evaluated": ["Advice scored", "Ocena rady"],
+    "scan.processed": ["Scan processed", "Skan przetworzony"],
     "pipeline.completed": ["Scan processed", "Skan przetworzony"],
+    "provenance.attested": ["Provenance signed", "Podpis integralności"],
+    "vision.detected": ["Vision detected", "Detekcja wizyjna"],
+    "objects.located": ["Objects located", "Wykryto obiekty"],
+    "locate.completed": ["Detection done", "Detekcja gotowa"],
     "annotations.saved": ["Notes saved", "Notatki zapisane"],
     "boq.exported": ["BoQ exported", "Przedmiar wyeksportowany"],
+    "agent.completed": ["Agent completed", "Agent zakończył"],
     "agent.finished": ["Agent finished", "Agent zakończył"],
-    "locate.completed": ["Detection done", "Detekcja gotowa"],
   };
   for (const [k, labels] of Object.entries(map)) {
     if (key.includes(k) || key === k) return isPl ? labels[1] : labels[0];
