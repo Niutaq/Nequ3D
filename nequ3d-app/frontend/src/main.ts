@@ -4,8 +4,10 @@ import {
   ComputeTwinBoQ,
   DetectViewObjectsWithVision,
   EvaluateAdviceFaithfulness,
+  ExportRenovationBrief,
   ExportRenovationReport,
   GenerateRenovationAdvice,
+  GenerateRenovationPlan,
   GetTwinEvents,
   ListOllamaModels,
   ProcessModel,
@@ -29,6 +31,7 @@ import {
   clearPinNotes,
   clearZoneHighlight,
   enrichZonesFromViewer,
+  focusPinNote,
   resolveViewerUpAxis,
   focusMeasurement,
   formatDistance,
@@ -1263,7 +1266,127 @@ style.textContent = `
     padding-left: 2px;
   }
   .ai-insight-card li::marker { color: var(--accent-teal); }
+  .left-tab-btn.tab-secondary:not(.active),
+  .right-tab-btn.tab-secondary:not(.active) {
+    opacity: 0.74;
+    font-weight: 500;
+  }
+  .left-tab-btn.tab-secondary:hover,
+  .right-tab-btn.tab-secondary:hover {
+    opacity: 1;
+  }
+
   .ai-insight-card strong { color: var(--accent-teal); font-weight: 600; }
+
+  .plan-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .plan-actions-row {
+    display: flex;
+    gap: 8px;
+  }
+  .plan-actions-row > button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 9px 10px;
+    font-size: 0.76rem;
+  }
+  .plan-summary-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-main);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .plan-kpis {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .plan-kpi {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--accent-teal);
+  }
+  .plan-stage-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .plan-stage-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+  .plan-stage-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+  .plan-task-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+  }
+  .plan-task-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-main);
+  }
+  .plan-task-action {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+  .plan-pin-refs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  .plan-pin-btn {
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--accent-warm);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .plan-pin-btn:hover {
+    background: rgba(245, 158, 11, 0.28);
+  }
 
   @keyframes blurReveal {
     from { opacity: 0; filter: blur(6px); transform: translateY(3px); }
@@ -1697,7 +1820,7 @@ function initUI(): void {
         <div class="left-tab-bar" role="tablist" aria-label="Left panel">
           <button type="button" class="left-tab-btn active" role="tab" id="left-tab-run" data-left-tab="run" aria-selected="true" data-i18n="leftTabRun"></button>
           <button type="button" class="left-tab-btn" role="tab" id="left-tab-results" data-left-tab="results" aria-selected="false" data-i18n="leftTabResults"></button>
-          <button type="button" class="left-tab-btn" role="tab" id="left-tab-audit" data-left-tab="audit" aria-selected="false" data-i18n="leftTabAudit"></button>
+          <button type="button" class="left-tab-btn tab-secondary" role="tab" id="left-tab-audit" data-left-tab="audit" aria-selected="false" data-i18n="leftTabAudit"></button>
         </div>
         <div class="left-tab-panels">
           <div class="left-tab-panel active" id="left-panel-run" role="tabpanel" data-left-panel="run">
@@ -1800,7 +1923,7 @@ function initUI(): void {
         <div id="viewer-hybrid" class="viewer-layer" style="display: none; width: 100%; height: 100%;">
           <model-viewer id="viewer-hybrid-mesh" class="viewer-layer" style="position:absolute; inset:0; width:100%; height:100%;" camera-controls exposure="1.05" shadow-intensity="0.45" interaction-prompt="none"></model-viewer>
           <div id="viewer-hybrid-splat" style="position:absolute; inset:0; pointer-events:none; background: var(--bg-base);"></div>
-          <div id="hybrid-loading" class="measure-hint" style="display:none; position:absolute; inset:0; z-index:15; align-items:center; justify-content:center; background: rgba(7, 9, 11, 0.55); pointer-events:none;"></div>
+          <div id="hybrid-loading" class="measure-hint" style="display:none; position:absolute; inset:0; z-index:15; align-items:center; justify-content:center; background: rgba(7, 9, 11, 0.62); color: #f1f5f9; font-weight: 600; font-size: 0.92rem; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75); pointer-events:none;"></div>
           <div id="hybrid-divider" class="comp-divider"></div>
           <div class="telemetry-label" style="position: absolute; top: 70px; left: 18px; z-index: 20; background: var(--glass); backdrop-filter: blur(8px); border-radius: 999px; padding: 6px 12px; pointer-events: none; border: 1px solid var(--border-color);">MESH</div>
           <div class="telemetry-label" style="position: absolute; top: 70px; right: 18px; z-index: 20; background: var(--glass); backdrop-filter: blur(8px); border-radius: 999px; padding: 6px 12px; pointer-events: none; border: 1px solid var(--border-color);">3DGS</div>
@@ -1897,8 +2020,8 @@ function initUI(): void {
       <aside class="rightpanel panel-right">
         <div class="right-tab-bar" role="tablist" aria-label="Right panel">
           <button type="button" class="right-tab-btn active" role="tab" id="right-tab-tools" data-right-tab="inspect" aria-selected="true" data-i18n="rightTabTools"></button>
-          <button type="button" class="right-tab-btn" role="tab" id="right-tab-twin" data-right-tab="evidence" aria-selected="false" data-i18n="rightTabTwin"></button>
           <button type="button" class="right-tab-btn" role="tab" id="right-tab-agent" data-right-tab="agent" aria-selected="false" data-i18n="rightTabAgent"></button>
+          <button type="button" class="right-tab-btn tab-secondary" role="tab" id="right-tab-twin" data-right-tab="evidence" aria-selected="false" data-i18n="rightTabTwin"></button>
         </div>
         <div class="right-tab-panels">
           <div class="right-tab-panel active" id="right-panel-tools" role="tabpanel" data-right-panel="inspect">
@@ -2054,7 +2177,7 @@ function initUI(): void {
           </div>
 
           <div class="right-tab-panel" id="right-panel-agent" role="tabpanel" data-right-panel="agent">
-            <div class="panel-section" style="flex: 1 0 auto; display: flex; flex-direction: column;">
+            <div class="panel-section" style="flex: 0 0 auto; display: flex; flex-direction: column;">
               <span class="section-label" data-i18n="aiTitle"></span>
               <button id="btn-agent" class="technical-button" style="width:100%; margin-bottom:4px;" type="button">
                 <span data-i18n="agentBtn"></span>
@@ -2062,6 +2185,28 @@ function initUI(): void {
               <div id="agent-log" class="measure-list"></div>
               <div id="ai-output"></div>
               <div id="ai-faithfulness"></div>
+            </div>
+
+            <div class="panel-section" style="flex: 0 0 auto; display: flex; flex-direction: column;">
+              <span class="section-label" data-i18n="planTitle"></span>
+              <div class="plan-controls">
+                <select id="plan-scope" class="technical-select" style="padding: 8px 10px; font-size: 0.78rem;">
+                  <option value="full" data-i18n="planScopeFull"></option>
+                  <option value="refresh" data-i18n="planScopeRefresh"></option>
+                  <option value="rental" data-i18n="planScopeRental"></option>
+                </select>
+                <input type="text" id="plan-notes" class="technical-select" style="padding: 8px 10px; font-size: 0.76rem;" data-i18n-placeholder="planNotesPlaceholder" placeholder="Goal: e.g. built-in wardrobe, balcony..." />
+                <div class="plan-actions-row">
+                  <button id="btn-generate-plan" class="technical-button primary" type="button">
+                    <span data-i18n="planGenerateBtn"></span>
+                  </button>
+                  <button id="btn-export-plan" class="technical-button" type="button" disabled>
+                    <span data-i18n="planExportBtn"></span>
+                  </button>
+                </div>
+                <div id="plan-export-status" class="measure-hint"></div>
+              </div>
+              <div id="plan-output" class="plan-controls"></div>
             </div>
           </div>
         </div>
@@ -3013,6 +3158,12 @@ function attachEventListeners(): void {
   getEl<HTMLButtonElement>("btn-agent").addEventListener("click", () => {
     void runRenovationAgent();
   });
+  getEl<HTMLButtonElement>("btn-generate-plan").addEventListener("click", () => {
+    void generateRenovationPlan();
+  });
+  getEl<HTMLButtonElement>("btn-export-plan").addEventListener("click", () => {
+    void exportRenovationBrief();
+  });
   Events.On("agentStep", (event: any) => {
     appendAgentStep(unwrapWailsPayload(event));
   });
@@ -3271,7 +3422,17 @@ function setLeftPanelTab(tab: "run" | "results" | "audit"): void {
 function paintTelemetryPanels(data: any): void {
   const results = document.getElementById("output");
   const audit = document.getElementById("audit-output");
-  if (results) results.innerHTML = renderTelemetryResultsHTML(data);
+  if (results) {
+    results.innerHTML = renderTelemetryResultsHTML(data);
+    const drawer = document.getElementById("tech-attestation-drawer") as HTMLDetailsElement | null;
+    if (drawer) {
+      drawer.addEventListener("toggle", () => {
+        if (drawer.open && currentTelemetryData) {
+          initTelemetryCharts(currentTelemetryData);
+        }
+      });
+    }
+  }
   if (audit) audit.innerHTML = renderTelemetryAuditHTML(data);
 }
 
@@ -5124,6 +5285,217 @@ async function runRenovationAgent(): Promise<void> {
   }
 }
 
+type RenovationPlanData = {
+  schema_version: number;
+  generated_at: string;
+  asset_name: string;
+  language: string;
+  scope: string;
+  model_used: string;
+  summary: string;
+  estimated_days: number;
+  floor_area_m2: number;
+  wall_area_m2: number;
+  ceiling_area_m2: number;
+  estimated_total_pln: number;
+  currency: string;
+  stages: Array<{
+    order: number;
+    key: string;
+    title: string;
+    summary: string;
+    tasks: Array<{
+      id: string;
+      title: string;
+      action: string;
+      kind: string;
+      priority: string;
+      pin_refs: number[];
+      zone_ref?: string;
+      estimated_hours: number;
+    }>;
+  }>;
+  grounding: {
+    score_pct: number;
+    verdict: string;
+    valid_pin_refs: number;
+    invalid_pin_refs: number;
+    referenced_pins: number;
+    total_pins: number;
+  };
+};
+
+let currentRenovationPlan: RenovationPlanData | null = null;
+
+async function generateRenovationPlan(): Promise<void> {
+  const btn = getEl<HTMLButtonElement>("btn-generate-plan");
+  const exportBtn = getEl<HTMLButtonElement>("btn-export-plan");
+  const out = getEl<HTMLDivElement>("plan-output");
+  const statusEl = getEl<HTMLDivElement>("plan-export-status");
+  const pins = getPinNotes();
+  const zones = activeZonesState.length
+    ? activeZonesState
+    : ((currentTelemetryData?.zones as BuildingZone[]) || []);
+
+  if (!currentAbsolutePath && !pins.length && !zones.length) {
+    out.innerHTML = `<div class="measure-hint">${escapeHtml(IntLayer.t.planEmpty)}</div>`;
+    return;
+  }
+
+  btn.disabled = true;
+  exportBtn.disabled = true;
+  statusEl.textContent = "";
+  btn.innerHTML = `<span>${escapeHtml(IntLayer.t.planGenerating)}</span>`;
+
+  try {
+    const scope = getEl<HTMLSelectElement>("plan-scope").value || "full";
+    const notes = getEl<HTMLInputElement>("plan-notes").value.trim();
+    const selectedModel = getSelectedModel();
+    let image = "";
+    if (isVisionModelChoice(selectedModel)) {
+      try {
+        image = await captureViewerImage();
+      } catch {
+        image = "";
+      }
+    }
+
+    const boqBase = JSON.parse(buildBoQPayload());
+    const payload = {
+      ...boqBase,
+      asset_name: currentAbsolutePath
+        ? currentAbsolutePath.split(/[/\\]/).pop() || "building_twin"
+        : "building_twin",
+      asset_path: currentAbsolutePath,
+      language: IntLayer.currentLang,
+      model: selectedModel,
+      scope,
+      notes,
+      image_base64: image,
+      zones,
+    };
+
+    const raw = await GenerateRenovationPlan(JSON.stringify(payload));
+    const parsed = JSON.parse(raw) as RenovationPlanData;
+    currentRenovationPlan = parsed;
+    renderRenovationPlan(parsed);
+    exportBtn.disabled = false;
+  } catch (e) {
+    out.innerHTML = `<div class="measure-hint" style="color:#ef4444;">${escapeHtml(String(e))}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<span data-i18n="planGenerateBtn">${escapeHtml(IntLayer.t.planGenerateBtn)}</span>`;
+  }
+}
+
+function renderRenovationPlan(plan: RenovationPlanData | null): void {
+  const out = getEl<HTMLDivElement>("plan-output");
+  if (!plan || !plan.stages?.length) {
+    out.innerHTML = `<div class="measure-hint" data-i18n="planEmpty">${escapeHtml(IntLayer.t.planEmpty)}</div>`;
+    return;
+  }
+
+  const groundingVerdict =
+    plan.grounding.verdict === "faithful"
+      ? IntLayer.t.faithFaithful
+      : plan.grounding.verdict === "warning"
+        ? IntLayer.t.faithWarning
+        : IntLayer.t.faithHallucinated;
+
+  const summaryHtml = `
+    <div class="plan-summary-card">
+      <div>${escapeHtml(plan.summary)}</div>
+      <div class="plan-kpis">
+        <span class="plan-kpi">${plan.floor_area_m2.toFixed(1)} m²</span>
+        <span class="plan-kpi">${plan.estimated_days.toFixed(1)} ${escapeHtml(IntLayer.t.planDaysUnit)}</span>
+        <span class="plan-kpi">AI Grounding: ${plan.grounding.score_pct}% ${escapeHtml(groundingVerdict)}</span>
+      </div>
+    </div>`;
+
+  const stagesHtml = plan.stages
+    .map((st) => {
+      const tasksHtml = st.tasks
+        .map((t) => {
+          const prioCls = t.priority.toLowerCase();
+          const refsHtml = (t.pin_refs || [])
+            .map(
+              (pid) =>
+                `<button type="button" class="plan-pin-btn" data-plan-pin="${pid}" title="Focus P${pid}">P${pid}</button>`,
+            )
+            .join("");
+          return `
+            <div class="plan-task-row">
+              <div class="plan-task-top">
+                <span class="prio-badge ${escapeHtml(prioCls)}">${escapeHtml(t.priority)}</span>
+                <span style="flex:1;min-width:0;">${escapeHtml(t.title)}</span>
+                <span style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);">${t.estimated_hours.toFixed(1)}h</span>
+              </div>
+              <div class="plan-task-action">${escapeHtml(t.action)}</div>
+              ${refsHtml ? `<div class="plan-pin-refs">${refsHtml}</div>` : ""}
+            </div>`;
+        })
+        .join("");
+
+      return `
+        <div class="plan-stage-card">
+          <div class="plan-stage-head">
+            <span>${st.order}. ${escapeHtml(st.title)}</span>
+            <span style="color:var(--text-muted);font-size:0.68rem;">${st.tasks.length}</span>
+          </div>
+          <div class="plan-stage-sub">${escapeHtml(st.summary)}</div>
+          ${tasksHtml}
+        </div>`;
+    })
+    .join("");
+
+  out.innerHTML = summaryHtml + stagesHtml;
+  out.querySelectorAll<HTMLButtonElement>("[data-plan-pin]").forEach((pinBtn) => {
+    pinBtn.addEventListener("click", () => {
+      const id = Number(pinBtn.dataset.planPin);
+      if (!Number.isFinite(id)) return;
+      if (activeMode !== "mesh") {
+        void switchTab("mesh").then(() => {
+          focusPinNote(id);
+        });
+      } else {
+        focusPinNote(id);
+      }
+    });
+  });
+}
+
+async function exportRenovationBrief(): Promise<void> {
+  if (!currentRenovationPlan) return;
+  const btn = getEl<HTMLButtonElement>("btn-export-plan");
+  const statusEl = getEl<HTMLDivElement>("plan-export-status");
+  btn.disabled = true;
+  statusEl.textContent = "…";
+  try {
+    let snapshot = "";
+    try {
+      snapshot = await captureViewerImage();
+    } catch {
+      snapshot = "";
+    }
+    const raw = await ExportRenovationBrief(
+      JSON.stringify({
+        plan: currentRenovationPlan,
+        snapshot_base64: snapshot,
+        language: IntLayer.currentLang,
+      }),
+    );
+    const res = JSON.parse(raw) as { html_path?: string; markdown_path?: string };
+    const shortName = (res.html_path || res.markdown_path || "").split(/[/\\]/).pop() || "";
+    statusEl.textContent = shortName
+      ? `${IntLayer.t.planExported}: ${shortName}`
+      : IntLayer.t.planExported;
+  } catch (e) {
+    statusEl.textContent = `${IntLayer.t.planExportFail}: ${String(e)}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 type VisionBoxDetection = {
   label: string;
   kind: "note" | "repair" | "replace";
@@ -5254,7 +5626,7 @@ async function runAutoPinFromVision(): Promise<void> {
     for (const det of detections) {
       const hit = raycastNormalizedBox(det.x1, det.y1, det.x2, det.y2);
       if (hit) {
-        addPinNote(hit, `[AI] ${det.label}`, det.kind || "note");
+        addPinNote(hit, det.label, det.kind || "note");
         placed++;
       } else {
         missed++;
@@ -5352,6 +5724,7 @@ function setLanguage(lang: Language): void {
   retranslateAgentPills();
   if (boqHudVisible) renderBoqHudContent(currentBoQReport);
   if (currentFaithfulness) renderFaithfulnessCard(currentFaithfulness);
+  if (currentRenovationPlan) renderRenovationPlan(currentRenovationPlan);
   updateDimsBadge(getEl("viewer-usd") as any);
 
   // Re-render telemetry immediately in new language
@@ -5509,30 +5882,17 @@ function renderTelemetryResultsHTML(data: any): string {
   const lang = IntLayer.currentLang || "en";
   const t = (en: string, pl: string) => (lang === "pl" ? pl : en);
 
-  let html = `<div class="telemetry-grid">`;
-
-  if (data.total_faces !== undefined) {
-    html += `
-      <div class="metric-card">
-        <span class="metric-title">${t("Polygons", "Wielokąty")}</span>
-        <span class="metric-value highlight">${data.total_faces?.toLocaleString()}</span>
-      </div>
-    `;
-  }
-
-  if (data.texture_count !== undefined) {
-    html += `
-      <div class="metric-card">
-        <span class="metric-title">${t("Textures", "Tekstury")}</span>
-        <span class="metric-value">${data.texture_count}</span>
-      </div>
-    `;
-  }
-
   const floorFromZones = activeZonesState.reduce(
     (s, z) => s + (Number(z.floor_area_m2) || 0),
     0,
   );
+  const wallsFromZones = activeZonesState.reduce(
+    (s, z) => s + (Number(z.wall_area_m2) || 0),
+    0,
+  );
+
+  // Primary renovation-facing summary: room areas + status
+  let html = `<div class="telemetry-grid">`;
   if (floorFromZones > 0) {
     html += `
       <div class="metric-card">
@@ -5540,15 +5900,15 @@ function renderTelemetryResultsHTML(data: any): string {
         <span class="metric-value highlight">${floorFromZones.toFixed(1)} m²</span>
       </div>
     `;
-  } else if (data.total_vertices !== undefined) {
+  }
+  if (wallsFromZones > 0) {
     html += `
       <div class="metric-card">
-        <span class="metric-title">${t("Vertices", "Wierzchołki")}</span>
-        <span class="metric-value">${data.total_vertices.toLocaleString()}</span>
+        <span class="metric-title">${t("Walls", "Ściany")}</span>
+        <span class="metric-value">${wallsFromZones.toFixed(1)} m²</span>
       </div>
     `;
   }
-
   if (data.status !== undefined) {
     const rawStatus = String(data.status).toLowerCase();
     const statusLabel =
@@ -5564,8 +5924,51 @@ function renderTelemetryResultsHTML(data: any): string {
       </div>
     `;
   }
-
   html += `</div>`;
+
+  // Secondary technical attestation (OpenUSD geometry + NTC compression), collapsed by default
+  let savedTotal = 0;
+  let totalTime = 0;
+  let avgReduction = 0;
+  let validFiles = 0;
+  const hasNtc =
+    Array.isArray(data.ntc_compressed_files) &&
+    data.ntc_compressed_files.length > 0;
+  if (hasNtc) {
+    data.ntc_compressed_files.forEach((file: any) => {
+      savedTotal += Number(file.vram_saved_mb) || 0;
+      totalTime += Number(file.compression_time_sec) || 0;
+      const redNum = parseFloat(String(file.vram_reduction || "").replace("%", ""));
+      if (!isNaN(redNum)) {
+        avgReduction += redNum;
+        validFiles++;
+      }
+    });
+    if (validFiles > 0) avgReduction /= validFiles;
+  }
+
+  const badgeSummary = hasNtc
+    ? `-${avgReduction.toFixed(0)}% VRAM`
+    : t("Verified", "Zweryfikowano");
+
+  let techHtml = `<div class="telemetry-grid" style="margin-bottom:8px;">`;
+  if (data.total_faces !== undefined) {
+    techHtml += `
+      <div class="metric-card">
+        <span class="metric-title">${t("Polygons", "Wielokąty")}</span>
+        <span class="metric-value highlight">${data.total_faces?.toLocaleString()}</span>
+      </div>
+    `;
+  }
+  if (data.texture_count !== undefined) {
+    techHtml += `
+      <div class="metric-card">
+        <span class="metric-title">${t("Textures", "Tekstury")}</span>
+        <span class="metric-value">${data.texture_count}</span>
+      </div>
+    `;
+  }
+  techHtml += `</div>`;
 
   const subMeta: string[] = [];
   if (typeof data.total_vertices === "number") {
@@ -5582,32 +5985,10 @@ function renderTelemetryResultsHTML(data: any): string {
     );
   }
   if (subMeta.length > 0) {
-    html += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:-4px 2px 10px;">${subMeta.join(", ")}</div>`;
+    techHtml += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:0 2px 10px;">${subMeta.join(", ")}</div>`;
   }
 
-  if (
-    data.ntc_compressed_files &&
-    Array.isArray(data.ntc_compressed_files) &&
-    data.ntc_compressed_files.length > 0
-  ) {
-    let savedTotal = 0;
-    let totalTime = 0;
-    let avgReduction = 0;
-    let validFiles = 0;
-
-    data.ntc_compressed_files.forEach((file: any) => {
-      savedTotal += Number(file.vram_saved_mb) || 0;
-      totalTime += Number(file.compression_time_sec) || 0;
-      let redStr = String(file.vram_reduction || "").replace("%", "");
-      let redNum = parseFloat(redStr);
-      if (!isNaN(redNum)) {
-        avgReduction += redNum;
-        validFiles++;
-      }
-    });
-
-    if (validFiles > 0) avgReduction /= validFiles;
-
+  if (hasNtc) {
     const psnrNum =
       typeof data.avg_psnr_db === "number" ? data.avg_psnr_db : null;
     const ssimNum = typeof data.avg_ssim === "number" ? data.avg_ssim : null;
@@ -5628,7 +6009,7 @@ function renderTelemetryResultsHTML(data: any): string {
             ? "var(--accent-warm)"
             : "#ef4444";
 
-    html += `
+    techHtml += `
       <div class="chart-container">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
            <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">${t("Texture savings", "Oszczędność tekstur")}</span>
@@ -5660,6 +6041,18 @@ function renderTelemetryResultsHTML(data: any): string {
       </div>
     `;
   }
+
+  html += `
+    <details id="tech-attestation-drawer" class="simready-card" style="margin-top:8px;">
+      <summary>
+        <span>${t("Technical attestation", "Poświadczenie techniczne")}</span>
+        <span class="simready-badge ok">${badgeSummary}</span>
+      </summary>
+      <div style="padding:10px 12px 12px; border-top:1px solid var(--border-color);">
+        ${techHtml}
+      </div>
+    </details>
+  `;
 
   return html;
 }
@@ -5819,6 +6212,8 @@ function humanizeTwinEventType(raw: string, isPl: boolean): string {
     "objects.located": ["Objects located", "Wykryto obiekty"],
     "locate.completed": ["Detection done", "Detekcja gotowa"],
     "annotations.saved": ["Notes saved", "Notatki zapisane"],
+    "plan.generated": ["Plan generated", "Wygenerowano plan"],
+    "plan.exported": ["Brief exported", "Wyeksportowano brief"],
     "boq.exported": ["BoQ exported", "Przedmiar wyeksportowany"],
     "agent.completed": ["Agent completed", "Agent zakończył"],
     "agent.finished": ["Agent finished", "Agent zakończył"],

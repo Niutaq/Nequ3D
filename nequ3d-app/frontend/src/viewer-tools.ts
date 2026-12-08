@@ -187,6 +187,14 @@ export function reattachPinHotspots(): void {
   syncPinHotspotClipping();
 }
 
+export function focusPinNote(id: number): boolean {
+  if (!boundViewer) return false;
+  const note = pinNotes.find((n) => n.id === id);
+  if (!note) return false;
+  (boundViewer as any).cameraTarget = `${note.position.x}m ${note.position.y}m ${note.position.z}m`;
+  return true;
+}
+
 export type ViewerRotAxis = "x" | "y" | "z";
 
 /**
