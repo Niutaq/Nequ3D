@@ -4,8 +4,10 @@ import {
   ComputeTwinBoQ,
   DetectViewObjectsWithVision,
   EvaluateAdviceFaithfulness,
+  ExportRenovationBrief,
   ExportRenovationReport,
   GenerateRenovationAdvice,
+  GenerateRenovationPlan,
   GetTwinEvents,
   ListOllamaModels,
   ProcessModel,
@@ -29,6 +31,7 @@ import {
   clearPinNotes,
   clearZoneHighlight,
   enrichZonesFromViewer,
+  focusPinNote,
   resolveViewerUpAxis,
   focusMeasurement,
   formatDistance,
@@ -42,6 +45,7 @@ import {
   isSectionEnabled,
   loadPinNotes,
   readModelExtents,
+  readRoomFloorBounds,
   reattachPinHotspots,
   removeMeasurement,
   removePinNote,
@@ -67,6 +71,12 @@ import {
   type SectionAxis,
   type ToolMode,
 } from "./viewer-tools";
+import {
+  bindFitoutDrawGesture,
+  compositeImageWithLayoutSVG,
+  renderLayout2DOverlay,
+  type FitoutModule,
+} from "./layout-overlay";
 import {
   convertViewerMeshToSplatBuffer,
   mountSplatViewer,
@@ -503,19 +513,29 @@ style.textContent = `
 
   .viewer-chrome {
     position: absolute; top: 14px; left: 14px; right: 14px;
-    display: flex; align-items: center; gap: 10px; z-index: 20; pointer-events: none;
+    display: flex; align-items: center; flex-wrap: wrap; row-gap: 8px; column-gap: 8px; z-index: 20; pointer-events: none;
   }
   .viewer-chrome > * { pointer-events: auto; }
-  .viewer-tabs {
-    display: flex; align-items: center; gap: 3px;
-    background: var(--glass); backdrop-filter: blur(14px);
-    border: 1px solid var(--border-color); border-radius: 999px; padding: 5px;
+  .viewer-chrome-meta {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
   }
+  .viewer-tabs {
+    display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+    max-width: 100%; overflow-x: auto; scrollbar-width: none;
+    background: var(--glass); backdrop-filter: blur(14px);
+    border: 1px solid var(--border-color); border-radius: 999px; padding: 4px;
+  }
+  .viewer-tabs::-webkit-scrollbar { display: none; }
   .view-tab {
     background: transparent; border: none; color: var(--text-muted);
-    padding: 9px 16px; font-family: var(--font-sans); font-size: 0.8rem;
+    padding: 7px 12px; font-family: var(--font-sans); font-size: 0.8rem;
     font-weight: 600; letter-spacing: 0.02em; cursor: pointer;
-    transition: color 0.2s, background 0.2s; border-radius: 999px;
+    white-space: nowrap; flex-shrink: 0;
+    border-radius: 999px;
   }
   .view-tab.active { color: var(--accent-contrast); background: var(--accent-solid); font-weight: 700; }
   .view-tab:hover:not(.active) { color: var(--text-main); background: var(--bg-surface-hover); }
@@ -551,19 +571,18 @@ style.textContent = `
   .tool-sep { width: 1px; height: 22px; background: var(--border-color); margin: 0 4px; }
 
   .dims-badge {
-    margin-left: auto;
     background: var(--glass); backdrop-filter: blur(14px);
     border: 1px solid var(--border-color); border-radius: 999px;
-    padding: 8px 14px; font-family: var(--font-mono); font-size: 0.8rem;
+    padding: 7px 12px; font-family: var(--font-mono); font-size: 0.78rem;
     color: var(--accent-teal); font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
   }
 
   .fps-pill {
     background: var(--glass); backdrop-filter: blur(14px);
     border: 1px solid var(--border-color); border-radius: 999px;
-    padding: 8px 14px; font-family: var(--font-mono); font-size: 0.8rem;
-    color: var(--accent-teal); font-weight: 700;
-    min-width: 78px; text-align: center; font-variant-numeric: tabular-nums;
+    padding: 7px 11px; font-family: var(--font-mono); font-size: 0.78rem;
+    color: var(--accent-teal); font-weight: 700; white-space: nowrap;
+    min-width: 72px; text-align: center; font-variant-numeric: tabular-nums;
   }
 
   .section-rail {
@@ -684,6 +703,20 @@ style.textContent = `
     overflow: hidden;
   }
   .vision-box-overlay[hidden] { display: none; }
+  .layout-2d-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 24;
+    overflow: hidden;
+  }
+  .layout-2d-overlay.drawing {
+    pointer-events: auto;
+    cursor: crosshair;
+  }
+  .layout-2d-overlay[hidden] { display: none; }
   .vision-box {
     position: absolute;
     border: 2px solid var(--accent-teal);
@@ -754,8 +787,20 @@ style.textContent = `
   .pin-kind-chip.repair { border-color: rgba(245, 158, 11, 0.45); color: var(--accent-warm); }
   .pin-kind-chip.replace { border-color: rgba(239, 68, 68, 0.4); color: #ef4444; }
   .measure-row.pin-row {
-    flex-wrap: wrap;
-    align-items: flex-start;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .pin-row-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+  .pin-row-head .measure-del-btn {
+    flex-shrink: 0;
   }
   .heatmap-block-compact summary {
     list-style: none;
@@ -1242,7 +1287,127 @@ style.textContent = `
     padding-left: 2px;
   }
   .ai-insight-card li::marker { color: var(--accent-teal); }
+  .left-tab-btn.tab-secondary:not(.active),
+  .right-tab-btn.tab-secondary:not(.active) {
+    opacity: 0.74;
+    font-weight: 500;
+  }
+  .left-tab-btn.tab-secondary:hover,
+  .right-tab-btn.tab-secondary:hover {
+    opacity: 1;
+  }
+
   .ai-insight-card strong { color: var(--accent-teal); font-weight: 600; }
+
+  .plan-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .plan-actions-row {
+    display: flex;
+    gap: 8px;
+  }
+  .plan-actions-row > button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 9px 10px;
+    font-size: 0.76rem;
+  }
+  .plan-summary-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-main);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .plan-kpis {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .plan-kpi {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--accent-teal);
+  }
+  .plan-stage-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .plan-stage-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+  .plan-stage-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+  .plan-task-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+  }
+  .plan-task-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-main);
+  }
+  .plan-task-action {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+  }
+  .plan-pin-refs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  .plan-pin-btn {
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--accent-warm);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .plan-pin-btn:hover {
+    background: rgba(245, 158, 11, 0.28);
+  }
 
   @keyframes blurReveal {
     from { opacity: 0; filter: blur(6px); transform: translateY(3px); }
@@ -1676,7 +1841,7 @@ function initUI(): void {
         <div class="left-tab-bar" role="tablist" aria-label="Left panel">
           <button type="button" class="left-tab-btn active" role="tab" id="left-tab-run" data-left-tab="run" aria-selected="true" data-i18n="leftTabRun"></button>
           <button type="button" class="left-tab-btn" role="tab" id="left-tab-results" data-left-tab="results" aria-selected="false" data-i18n="leftTabResults"></button>
-          <button type="button" class="left-tab-btn" role="tab" id="left-tab-audit" data-left-tab="audit" aria-selected="false" data-i18n="leftTabAudit"></button>
+          <button type="button" class="left-tab-btn tab-secondary" role="tab" id="left-tab-audit" data-left-tab="audit" aria-selected="false" data-i18n="leftTabAudit"></button>
         </div>
         <div class="left-tab-panels">
           <div class="left-tab-panel active" id="left-panel-run" role="tabpanel" data-left-panel="run">
@@ -1763,9 +1928,12 @@ function initUI(): void {
             <button id="btn-rot-y" class="view-tab" title="Rotate Y">Y</button>
             <button id="btn-rot-z" class="view-tab" title="Rotate Z">Z</button>
             <button id="btn-top-view" class="view-tab" data-i18n="topViewBtn"></button>
+            <button id="btn-layout-2d" class="view-tab" data-i18n="layoutBtn"></button>
           </div>
-          <div id="dims-badge" class="dims-badge" hidden></div>
-          <div id="fps-counter" class="fps-pill">0 FPS</div>
+          <div class="viewer-chrome-meta">
+            <div id="dims-badge" class="dims-badge" hidden></div>
+            <div id="fps-counter" class="fps-pill">0 FPS</div>
+          </div>
         </div>
 
         <div id="viewer-placeholder" class="viewer-placeholder">
@@ -1774,9 +1942,10 @@ function initUI(): void {
 
         <model-viewer id="viewer-usd" class="viewer-layer" style="display: none;" camera-controls exposure="1.05" shadow-intensity="0.45" interaction-prompt="none"></model-viewer>
         <div id="viewer-splat" class="viewer-layer" style="display: none; width: 100%; height: 100%; background: var(--bg-base);"></div>
-        <div id="viewer-hybrid" class="viewer-layer" style="display: none; width: 100%; height: 100%; position: relative;">
+        <div id="viewer-hybrid" class="viewer-layer" style="display: none; width: 100%; height: 100%;">
           <model-viewer id="viewer-hybrid-mesh" class="viewer-layer" style="position:absolute; inset:0; width:100%; height:100%;" camera-controls exposure="1.05" shadow-intensity="0.45" interaction-prompt="none"></model-viewer>
           <div id="viewer-hybrid-splat" style="position:absolute; inset:0; pointer-events:none; background: var(--bg-base);"></div>
+          <div id="hybrid-loading" class="measure-hint" style="display:none; position:absolute; inset:0; z-index:15; align-items:center; justify-content:center; background: rgba(7, 9, 11, 0.62); color: #f1f5f9; font-weight: 600; font-size: 0.92rem; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75); pointer-events:none;"></div>
           <div id="hybrid-divider" class="comp-divider"></div>
           <div class="telemetry-label" style="position: absolute; top: 70px; left: 18px; z-index: 20; background: var(--glass); backdrop-filter: blur(8px); border-radius: 999px; padding: 6px 12px; pointer-events: none; border: 1px solid var(--border-color);">MESH</div>
           <div class="telemetry-label" style="position: absolute; top: 70px; right: 18px; z-index: 20; background: var(--glass); backdrop-filter: blur(8px); border-radius: 999px; padding: 6px 12px; pointer-events: none; border: 1px solid var(--border-color);">3DGS</div>
@@ -1796,6 +1965,7 @@ function initUI(): void {
           <button type="button" class="tool-btn active" data-tool="orbit" data-i18n="toolOrbit"></button>
           <button type="button" class="tool-btn" data-tool="measure" data-i18n="toolMeasure"></button>
           <button type="button" class="tool-btn" data-tool="pin" data-i18n="toolPin"></button>
+          <button type="button" class="tool-btn" data-tool="fitout" data-i18n="toolFitout"></button>
           <button type="button" class="tool-btn" data-tool="section" data-i18n="toolSection"></button>
           <div class="tool-sep"></div>
           <button type="button" class="tool-btn" id="btn-clear-measure" data-i18n="measureClear"></button>
@@ -1808,6 +1978,7 @@ function initUI(): void {
           }
         </div>
 
+        <svg id="layout-2d-overlay" class="layout-2d-overlay" hidden></svg>
         <div id="vision-box-overlay" class="vision-box-overlay" hidden></div>
 
         <div id="pin-popover" class="pin-popover" hidden>
@@ -1873,8 +2044,8 @@ function initUI(): void {
       <aside class="rightpanel panel-right">
         <div class="right-tab-bar" role="tablist" aria-label="Right panel">
           <button type="button" class="right-tab-btn active" role="tab" id="right-tab-tools" data-right-tab="inspect" aria-selected="true" data-i18n="rightTabTools"></button>
-          <button type="button" class="right-tab-btn" role="tab" id="right-tab-twin" data-right-tab="evidence" aria-selected="false" data-i18n="rightTabTwin"></button>
           <button type="button" class="right-tab-btn" role="tab" id="right-tab-agent" data-right-tab="agent" aria-selected="false" data-i18n="rightTabAgent"></button>
+          <button type="button" class="right-tab-btn tab-secondary" role="tab" id="right-tab-twin" data-right-tab="evidence" aria-selected="false" data-i18n="rightTabTwin"></button>
         </div>
         <div class="right-tab-panels">
           <div class="right-tab-panel active" id="right-panel-tools" role="tabpanel" data-right-panel="inspect">
@@ -2030,7 +2201,7 @@ function initUI(): void {
           </div>
 
           <div class="right-tab-panel" id="right-panel-agent" role="tabpanel" data-right-panel="agent">
-            <div class="panel-section" style="flex: 1 0 auto; display: flex; flex-direction: column;">
+            <div class="panel-section" style="flex: 0 0 auto; display: flex; flex-direction: column;">
               <span class="section-label" data-i18n="aiTitle"></span>
               <button id="btn-agent" class="technical-button" style="width:100%; margin-bottom:4px;" type="button">
                 <span data-i18n="agentBtn"></span>
@@ -2038,6 +2209,28 @@ function initUI(): void {
               <div id="agent-log" class="measure-list"></div>
               <div id="ai-output"></div>
               <div id="ai-faithfulness"></div>
+            </div>
+
+            <div class="panel-section" style="flex: 0 0 auto; display: flex; flex-direction: column;">
+              <span class="section-label" data-i18n="planTitle"></span>
+              <div class="plan-controls">
+                <select id="plan-scope" class="technical-select" style="padding: 8px 10px; font-size: 0.78rem;">
+                  <option value="full" data-i18n="planScopeFull"></option>
+                  <option value="refresh" data-i18n="planScopeRefresh"></option>
+                  <option value="rental" data-i18n="planScopeRental"></option>
+                </select>
+                <input type="text" id="plan-notes" class="technical-select" style="padding: 8px 10px; font-size: 0.76rem;" data-i18n-placeholder="planNotesPlaceholder" placeholder="Goal: e.g. built-in wardrobe, balcony..." />
+                <div class="plan-actions-row">
+                  <button id="btn-generate-plan" class="technical-button primary" type="button">
+                    <span data-i18n="planGenerateBtn"></span>
+                  </button>
+                  <button id="btn-export-plan" class="technical-button" type="button" disabled>
+                    <span data-i18n="planExportBtn"></span>
+                  </button>
+                </div>
+                <div id="plan-export-status" class="measure-hint"></div>
+              </div>
+              <div id="plan-output" class="plan-controls"></div>
             </div>
           </div>
         </div>
@@ -2584,6 +2777,78 @@ function initNavHud(): void {
 let pendingPinPoint: MeasurePoint | null = null;
 let pendingPinKind = "note";
 let topViewActive = false;
+let layout2DActive = false;
+let fitoutModules: FitoutModule[] = [];
+let fitoutDraftRect: { x1: number; z1: number; x2: number; z2: number } | null = null;
+
+function getFitoutStorageKey(assetPath = currentAbsolutePath): string | null {
+  const clean = assetPath.trim().toLowerCase().replace(/\\/g, "/");
+  return clean ? `nequ3d.fitouts.${clean}` : null;
+}
+
+function persistFitoutsForCurrentAsset(): void {
+  const key = getFitoutStorageKey();
+  if (!key) return;
+  try {
+    if (!fitoutModules.length) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(fitoutModules));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function restoreFitoutsForCurrentAsset(): void {
+  const key = getFitoutStorageKey();
+  if (!key) {
+    fitoutModules = [];
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : null;
+    fitoutModules = Array.isArray(parsed) ? (parsed as FitoutModule[]) : [];
+  } catch {
+    fitoutModules = [];
+  }
+}
+
+function refreshLayout2DOverlay(): void {
+  const svg = document.getElementById("layout-2d-overlay") as SVGSVGElement | null;
+  const btn = document.getElementById("btn-layout-2d");
+  if (!svg) return;
+  const visible = layout2DActive && activeMode === "mesh";
+  svg.toggleAttribute("hidden", !visible);
+  svg.classList.toggle("drawing", visible && getToolMode() === "fitout");
+  btn?.classList.toggle("active", visible);
+  if (!visible) return;
+  const viewer = document.getElementById("viewer-usd");
+  renderLayout2DOverlay(svg, viewer, fitoutModules, fitoutDraftRect, {
+    ok: IntLayer.t.fitoutClearanceOk,
+    tight: IntLayer.t.fitoutClearanceTight,
+    draftLabel: IntLayer.t.fitoutDefaultLabel,
+  });
+}
+
+async function setLayout2DActive(next: boolean): Promise<void> {
+  if (next) {
+    if (activeMode !== "mesh") {
+      await switchTab("mesh");
+    }
+    if (!topViewActive) {
+      toggleTopView();
+    }
+  }
+  layout2DActive = next;
+  if (!next && getToolMode() === "fitout") {
+    activateToolMode("orbit");
+  }
+  refreshLayout2DOverlay();
+  window.setTimeout(refreshLayout2DOverlay, 140);
+  window.setTimeout(refreshLayout2DOverlay, 380);
+}
 
 function openPinPopover(point: MeasurePoint): void {
   pendingPinPoint = point;
@@ -2666,10 +2931,22 @@ function latestAnnotationSaveTime(): string {
   return "";
 }
 
+let lastPinRenderAsset = "";
+let lastPinRenderCount = 0;
+
 function renderPinList(items: PinNote[]): void {
   const list = getEl<HTMLDivElement>("pin-list");
+  const assetKey = currentAbsolutePath || "__none__";
+  const assetChanged = assetKey !== lastPinRenderAsset;
+  const prevCount = assetChanged ? 0 : lastPinRenderCount;
+  const prevScrollTop = assetChanged ? 0 : list.scrollTop;
+
+  lastPinRenderAsset = assetKey;
+  lastPinRenderCount = items.length;
+
   if (!items.length) {
     list.innerHTML = `<div class="measure-hint" data-i18n="pinsEmpty">${IntLayer.t.pinsEmpty}</div>`;
+    list.scrollTop = 0;
     return;
   }
   const delTitle = IntLayer.currentLang === "pl" ? "Usuń notatkę" : "Delete note";
@@ -2684,9 +2961,11 @@ function renderPinList(items: PinNote[]): void {
       const created = formatPinTime(p.createdAt);
       return `
       <div class="measure-row pin-row">
-        <span style="color:var(--accent-warm);font-weight:700;flex-shrink:0;">P${p.id}</span>
-        <span class="measure-text" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
-        <button type="button" class="measure-del-btn" data-pin-del="${p.id}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
+        <div class="pin-row-head">
+          <span style="color:var(--accent-warm);font-weight:700;flex-shrink:0;">P${p.id}</span>
+          <span class="measure-text" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
+          <button type="button" class="measure-del-btn" data-pin-del="${p.id}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
+        </div>
         <div class="pin-meta">
           <span class="pin-kind-chip ${escapeHtml(kind)}">${escapeHtml(pinKindLabel(kind))}</span>
           ${created ? `<span>${escapeHtml(created)}</span>` : ""}
@@ -2704,7 +2983,14 @@ function renderPinList(items: PinNote[]): void {
       if (Number.isFinite(id)) removePinNote(id);
     });
   });
-  list.scrollTop = list.scrollHeight;
+
+  if (assetChanged) {
+    list.scrollTop = 0;
+  } else if (items.length > prevCount) {
+    list.scrollTop = list.scrollHeight;
+  } else {
+    list.scrollTop = prevScrollTop;
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -2737,12 +3023,19 @@ function toggleTopView(): void {
   } else {
     viewer.cameraOrbit = "auto auto auto";
     viewer.fieldOfView = "auto";
+    if (layout2DActive) {
+      layout2DActive = false;
+    }
   }
+  window.setTimeout(refreshLayout2DOverlay, 120);
 }
 
 function activateToolMode(mode: ToolMode): void {
   setToolMode(mode);
   if (mode === "section") setSectionEnabled(true);
+  if (mode === "fitout") {
+    void setLayout2DActive(true);
+  }
   if (mode !== "pin") {
     pendingPinPoint = null;
     getEl<HTMLDivElement>("pin-popover").hidden = true;
@@ -2757,6 +3050,10 @@ function activateToolMode(mode: ToolMode): void {
     hint.hidden = false;
     hint.classList.remove("pending");
     hint.textContent = IntLayer.t.pinHint;
+  } else if (mode === "fitout") {
+    hint.hidden = false;
+    hint.classList.remove("pending");
+    hint.textContent = IntLayer.t.fitoutHint;
   } else if (mode === "measure") {
     hint.hidden = false;
     setMeasureHint(false);
@@ -2772,6 +3069,7 @@ function activateToolMode(mode: ToolMode): void {
     applySectionPlane();
   }
   syncSectionUI();
+  refreshLayout2DOverlay();
 }
 
 function setMeasureHint(pending: boolean): void {
@@ -2968,6 +3266,12 @@ function attachEventListeners(): void {
   getEl<HTMLButtonElement>("btn-agent").addEventListener("click", () => {
     void runRenovationAgent();
   });
+  getEl<HTMLButtonElement>("btn-generate-plan").addEventListener("click", () => {
+    void generateRenovationPlan();
+  });
+  getEl<HTMLButtonElement>("btn-export-plan").addEventListener("click", () => {
+    void exportRenovationBrief();
+  });
   Events.On("agentStep", (event: any) => {
     appendAgentStep(unwrapWailsPayload(event));
   });
@@ -3008,6 +3312,55 @@ function attachEventListeners(): void {
   });
   getEl<HTMLButtonElement>("btn-top-view").addEventListener("click", () => {
     toggleTopView();
+  });
+  getEl<HTMLButtonElement>("btn-layout-2d").addEventListener("click", () => {
+    void setLayout2DActive(!layout2DActive);
+  });
+
+  const layoutSvg = getEl<HTMLElement>("layout-2d-overlay") as unknown as SVGSVGElement;
+  bindFitoutDrawGesture(
+    layoutSvg,
+    () => document.getElementById("viewer-usd"),
+    () => layout2DActive && activeMode === "mesh" && getToolMode() === "fitout",
+    (draft) => {
+      fitoutDraftRect = draft;
+      refreshLayout2DOverlay();
+    },
+    (rect) => {
+      const noteGoal = (document.getElementById("plan-notes") as HTMLInputElement | null)?.value.trim() || "";
+      const userIdx = fitoutModules.filter((m) => m.source === "user").length + 1;
+      const label = noteGoal
+        ? noteGoal.slice(0, 22)
+        : `${IntLayer.t.fitoutDefaultLabel} #${userIdx}`;
+      fitoutModules.push({
+        id: `user-fit-${Date.now()}`,
+        label,
+        width_m: rect.widthM,
+        depth_m: rect.depthM,
+        center_x: rect.centerX,
+        center_z: rect.centerZ,
+        clearance: "ok",
+        source: "user",
+      });
+      persistFitoutsForCurrentAsset();
+      if (currentRenovationPlan) {
+        if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
+    }
+        renderRenovationPlan(currentRenovationPlan);
+      }
+      activateToolMode("orbit");
+      refreshLayout2DOverlay();
+    },
+  );
+
+  getEl("viewer-usd").addEventListener("camera-change", () => {
+    if (layout2DActive && activeMode === "mesh") {
+      refreshLayout2DOverlay();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (layout2DActive) refreshLayout2DOverlay();
   });
 
 
@@ -3226,7 +3579,17 @@ function setLeftPanelTab(tab: "run" | "results" | "audit"): void {
 function paintTelemetryPanels(data: any): void {
   const results = document.getElementById("output");
   const audit = document.getElementById("audit-output");
-  if (results) results.innerHTML = renderTelemetryResultsHTML(data);
+  if (results) {
+    results.innerHTML = renderTelemetryResultsHTML(data);
+    const drawer = document.getElementById("tech-attestation-drawer") as HTMLDetailsElement | null;
+    if (drawer) {
+      drawer.addEventListener("toggle", () => {
+        if (drawer.open && currentTelemetryData) {
+          initTelemetryCharts(currentTelemetryData);
+        }
+      });
+    }
+  }
   if (audit) audit.innerHTML = renderTelemetryAuditHTML(data);
 }
 
@@ -3415,8 +3778,11 @@ async function hydrateViewers(telemetry: PipelineTelemetry): Promise<void> {
   clearZoneHighlight();
   clearMeasurements();
   restorePinsForCurrentAsset();
+  restoreFitoutsForCurrentAsset();
   topViewActive = false;
+  layout2DActive = false;
   getEl<HTMLButtonElement>("btn-top-view").classList.remove("active");
+  refreshLayout2DOverlay();
 
   // Reset camera framing when loading a fresh processed model
   viewerUSD.cameraOrbit = "auto auto auto";
@@ -3726,7 +4092,9 @@ async function hydrateHybridMeshMaterial(
 function nextPaint(): Promise<void> {
   return new Promise((resolve) => {
     requestAnimationFrame(() => {
-      window.setTimeout(resolve, 0);
+      requestAnimationFrame(() => {
+        window.setTimeout(resolve, 0);
+      });
     });
   });
 }
@@ -3741,20 +4109,24 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   const qualityLayer = getEl<HTMLDivElement>("viewer-quality");
   const splatHost = getEl<HTMLDivElement>("viewer-splat");
   const hybridHost = getEl<HTMLDivElement>("viewer-hybrid");
+  const hybridLoading = getEl<HTMLDivElement>("hybrid-loading");
   const placeholder = getEl<HTMLDivElement>("viewer-placeholder");
 
-  [
-    getEl<HTMLButtonElement>("tab-mesh"),
-    getEl<HTMLButtonElement>("tab-quality"),
-    getEl<HTMLButtonElement>("tab-splat"),
-    getEl<HTMLButtonElement>("tab-hybrid"),
-  ].forEach((tab) => tab.classList.remove("active"));
+  const tabByMode: Record<ViewerMode, HTMLButtonElement> = {
+    mesh: getEl<HTMLButtonElement>("tab-mesh"),
+    quality: getEl<HTMLButtonElement>("tab-quality"),
+    splat: getEl<HTMLButtonElement>("tab-splat"),
+    hybrid: getEl<HTMLButtonElement>("tab-hybrid"),
+  };
+  Object.values(tabByMode).forEach((tab) => tab.classList.remove("active"));
+  tabByMode[mode].classList.add("active");
 
   [viewerUSD, qualityLayer, splatHost, hybridHost, placeholder].forEach(
     (layer) => {
       layer.style.display = "none";
     },
   );
+  hybridLoading.style.display = "none";
 
   if (mode !== "splat" && mode !== "hybrid") {
     await unmountSplatViewer();
@@ -3762,7 +4134,6 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "mesh") {
-    getEl<HTMLButtonElement>("tab-mesh").classList.add("active");
     const hasMesh = Boolean(viewerUSD.src);
     viewerUSD.style.display = hasMesh ? "block" : "none";
     if (hasMesh) triggerViewerBlurEnter(viewerUSD);
@@ -3773,10 +4144,8 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "quality") {
-    getEl<HTMLButtonElement>("tab-quality").classList.add("active");
     if (qualityAvailable) {
       qualityLayer.style.display = "block";
-      triggerViewerBlurEnter(qualityLayer);
       syncComparisonLayout();
       if (pendingQualitySpec) {
         const key = `${pendingQualitySpec.glbUrl}|${pendingQualitySpec.originalUrl}|${pendingQualitySpec.reconstructedUrl}`;
@@ -3798,11 +4167,9 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "splat") {
-    getEl<HTMLButtonElement>("tab-splat").classList.add("active");
     if (!navHudUserToggled) setNavHudVisible(true);
-    splatHost.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">Loading 3DGS…</div>`;
+    splatHost.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">${escapeHtml(IntLayer.t.splatLoading)}</div>`;
     splatHost.style.display = "block";
-    triggerViewerBlurEnter(splatHost);
     // Yield to browser paint before reading textures / launching worker (keeps INP < 10 ms)
     await nextPaint();
     if (seq !== tabSwitchSeq) return;
@@ -3828,7 +4195,6 @@ async function switchTab(mode: ViewerMode): Promise<void> {
   }
 
   if (mode === "hybrid") {
-    getEl<HTMLButtonElement>("tab-hybrid").classList.add("active");
     const meshViewer = getEl("viewer-hybrid-mesh") as any;
     const meshSrc = viewerUSD.src;
     if (!meshSrc) {
@@ -3836,13 +4202,15 @@ async function switchTab(mode: ViewerMode): Promise<void> {
       return;
     }
     hybridHost.style.display = "block";
-    triggerViewerBlurEnter(hybridHost);
+    hybridLoading.textContent = IntLayer.t.hybridLoading;
+    hybridLoading.style.display = "flex";
     syncHybridLayout();
     await nextPaint();
     if (seq !== tabSwitchSeq) return;
     const source = await resolveSplatSource(viewerUSD);
     if (seq !== tabSwitchSeq) return;
     if (!source) {
+      hybridLoading.style.display = "none";
       hybridHost.style.display = "none";
       showSplatFallback(placeholder, IntLayer.t.hybridWaiting);
       return;
@@ -3882,7 +4250,16 @@ async function switchTab(mode: ViewerMode): Promise<void> {
       );
     } catch (e) {
       console.error("[Nequ3D] Hybrid 3DGS mount failed", e);
+    } finally {
+      if (seq === tabSwitchSeq) {
+        hybridLoading.style.display = "none";
+      }
     }
+  }
+  if (mode !== "mesh" && layout2DActive) {
+    refreshLayout2DOverlay();
+  } else if (mode === "mesh" && layout2DActive) {
+    window.setTimeout(refreshLayout2DOverlay, 60);
   }
 }
 
@@ -3915,6 +4292,10 @@ async function routeSelectedAsset(path: string): Promise<void> {
   }
 
   setMeshPath(path);
+  lastAutoPinStatus = null;
+  renderAutoPinStatus();
+  lastPlanExportFile = null;
+  renderPlanExportStatus();
   setQualityAvailability(false);
 
   if (isMeshRenderable(path)) {
@@ -3937,8 +4318,11 @@ function setMeshPath(path: string): void {
   clearZoneHighlight();
   clearMeasurements();
   restorePinsForCurrentAsset();
+  restoreFitoutsForCurrentAsset();
   topViewActive = false;
+  layout2DActive = false;
   getEl<HTMLButtonElement>("btn-top-view").classList.remove("active");
+  refreshLayout2DOverlay();
   getEl<HTMLDivElement>("file-path").textContent = path;
   getEl<HTMLButtonElement>("analyze-btn").disabled = false;
 }
@@ -5073,6 +5457,301 @@ async function runRenovationAgent(): Promise<void> {
   }
 }
 
+type RenovationPlanData = {
+  schema_version: number;
+  generated_at: string;
+  asset_name: string;
+  language: string;
+  scope: string;
+  model_used: string;
+  summary: string;
+  estimated_days: number;
+  floor_area_m2: number;
+  wall_area_m2: number;
+  ceiling_area_m2: number;
+  estimated_total_pln: number;
+  currency: string;
+  stages: Array<{
+    order: number;
+    key: string;
+    title: string;
+    summary: string;
+    tasks: Array<{
+      id: string;
+      title: string;
+      action: string;
+      kind: string;
+      priority: string;
+      pin_refs: number[];
+      zone_ref?: string;
+      estimated_hours: number;
+    }>;
+  }>;
+  fitouts?: FitoutModule[];
+  grounding: {
+    score_pct: number;
+    verdict: string;
+    valid_pin_refs: number;
+    invalid_pin_refs: number;
+    referenced_pins: number;
+    total_pins: number;
+  };
+};
+
+let currentRenovationPlan: RenovationPlanData | null = null;
+
+async function generateRenovationPlan(): Promise<void> {
+  const btn = getEl<HTMLButtonElement>("btn-generate-plan");
+  const exportBtn = getEl<HTMLButtonElement>("btn-export-plan");
+  const out = getEl<HTMLDivElement>("plan-output");
+  const statusEl = getEl<HTMLDivElement>("plan-export-status");
+  const pins = getPinNotes();
+  const zones = activeZonesState.length
+    ? activeZonesState
+    : ((currentTelemetryData?.zones as BuildingZone[]) || []);
+
+  if (!currentAbsolutePath && !pins.length && !zones.length) {
+    out.innerHTML = `<div class="measure-hint">${escapeHtml(IntLayer.t.planEmpty)}</div>`;
+    return;
+  }
+
+  btn.disabled = true;
+  exportBtn.disabled = true;
+  statusEl.textContent = "";
+  btn.innerHTML = `<span>${escapeHtml(IntLayer.t.planGenerating)}</span>`;
+
+  try {
+    const scope = getEl<HTMLSelectElement>("plan-scope").value || "full";
+    const notes = getEl<HTMLInputElement>("plan-notes").value.trim();
+    const selectedModel = getSelectedModel();
+    let image = "";
+    if (isVisionModelChoice(selectedModel)) {
+      try {
+        image = await captureViewerImage();
+      } catch {
+        image = "";
+      }
+    }
+
+    const boqBase = JSON.parse(buildBoQPayload());
+    const bounds = readRoomFloorBounds(document.getElementById("viewer-usd"));
+    const payload = {
+      ...boqBase,
+      asset_name: currentAbsolutePath
+        ? currentAbsolutePath.split(/[/\\]/).pop() || "building_twin"
+        : "building_twin",
+      asset_path: currentAbsolutePath,
+      language: IntLayer.currentLang,
+      model: selectedModel,
+      scope,
+      notes,
+      image_base64: image,
+      room_extents: bounds
+        ? {
+            min_x: bounds.minX,
+            max_x: bounds.maxX,
+            min_z: bounds.minZ,
+            max_z: bounds.maxZ,
+            floor_y: bounds.floorY,
+          }
+        : undefined,
+      zones,
+    };
+
+    const raw = await GenerateRenovationPlan(JSON.stringify(payload));
+    const parsed = JSON.parse(raw) as RenovationPlanData;
+    const userDrawn = fitoutModules.filter((m) => m.source === "user");
+    const aiProposed = (parsed.fitouts || []).map((f) => ({
+      ...f,
+      clearance: (f.clearance === "tight" ? "tight" : "ok") as "ok" | "tight",
+      source: "ai" as const,
+    }));
+    fitoutModules = [...userDrawn, ...aiProposed];
+    parsed.fitouts = fitoutModules.slice();
+    persistFitoutsForCurrentAsset();
+    currentRenovationPlan = parsed;
+    renderRenovationPlan(parsed);
+    refreshLayout2DOverlay();
+    exportBtn.disabled = false;
+  } catch (e) {
+    out.innerHTML = `<div class="measure-hint" style="color:#ef4444;">${escapeHtml(String(e))}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = `<span data-i18n="planGenerateBtn">${escapeHtml(IntLayer.t.planGenerateBtn)}</span>`;
+  }
+}
+
+function renderRenovationPlan(plan: RenovationPlanData | null): void {
+  const out = getEl<HTMLDivElement>("plan-output");
+  if (!plan || !plan.stages?.length) {
+    out.innerHTML = `<div class="measure-hint" data-i18n="planEmpty">${escapeHtml(IntLayer.t.planEmpty)}</div>`;
+    return;
+  }
+
+  const groundingVerdict =
+    plan.grounding.verdict === "faithful"
+      ? IntLayer.t.faithFaithful
+      : plan.grounding.verdict === "warning"
+        ? IntLayer.t.faithWarning
+        : IntLayer.t.faithHallucinated;
+
+  const summaryHtml = `
+    <div class="plan-summary-card">
+      <div>${escapeHtml(plan.summary)}</div>
+      <div class="plan-kpis">
+        <span class="plan-kpi">${plan.floor_area_m2.toFixed(1)} m²</span>
+        <span class="plan-kpi">${plan.estimated_days.toFixed(1)} ${escapeHtml(IntLayer.t.planDaysUnit)}</span>
+        <span class="plan-kpi">AI Grounding: ${plan.grounding.score_pct}% ${escapeHtml(groundingVerdict)}</span>
+      </div>
+    </div>`;
+
+  const stagesHtml = plan.stages
+    .map((st) => {
+      const tasksHtml = st.tasks
+        .map((t) => {
+          const prioCls = t.priority.toLowerCase();
+          const refsHtml = (t.pin_refs || [])
+            .map(
+              (pid) =>
+                `<button type="button" class="plan-pin-btn" data-plan-pin="${pid}" title="Focus P${pid}">P${pid}</button>`,
+            )
+            .join("");
+          return `
+            <div class="plan-task-row">
+              <div class="plan-task-top">
+                <span class="prio-badge ${escapeHtml(prioCls)}">${escapeHtml(t.priority)}</span>
+                <span style="flex:1;min-width:0;">${escapeHtml(t.title)}</span>
+                <span style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);">${t.estimated_hours.toFixed(1)}h</span>
+              </div>
+              <div class="plan-task-action">${escapeHtml(t.action)}</div>
+              ${refsHtml ? `<div class="plan-pin-refs">${refsHtml}</div>` : ""}
+            </div>`;
+        })
+        .join("");
+
+      return `
+        <div class="plan-stage-card">
+          <div class="plan-stage-head">
+            <span>${st.order}. ${escapeHtml(st.title)}</span>
+            <span style="color:var(--text-muted);font-size:0.68rem;">${st.tasks.length}</span>
+          </div>
+          <div class="plan-stage-sub">${escapeHtml(st.summary)}</div>
+          ${tasksHtml}
+        </div>`;
+    })
+    .join("");
+
+  const fitouts = plan.fitouts || [];
+  const fitoutsHtml = fitouts.length
+    ? `
+      <div class="plan-stage-card">
+        <div class="plan-stage-head">
+          <span>${escapeHtml(IntLayer.t.fitoutSectionTitle)}</span>
+          <button type="button" class="plan-pin-btn" id="btn-plan-show-2d">${escapeHtml(IntLayer.t.layoutBtn)}</button>
+        </div>
+        ${fitouts
+          .map((f) => {
+            const clrTxt =
+              f.clearance === "tight"
+                ? IntLayer.t.fitoutClearanceTight
+                : IntLayer.t.fitoutClearanceOk;
+            const clrColor = f.clearance === "tight" ? "var(--accent-warm)" : "var(--accent-teal)";
+            return `
+              <div class="plan-task-row" style="flex-direction:row;align-items:center;justify-content:space-between;">
+                <div style="min-width:0;">
+                  <div style="font-size:0.75rem;font-weight:600;color:var(--text-main);">${escapeHtml(f.label)}</div>
+                  <div style="font-family:var(--font-mono);font-size:0.68rem;color:${clrColor};">${f.width_m.toFixed(2)} × ${f.depth_m.toFixed(2)} m · ${escapeHtml(clrTxt)}</div>
+                </div>
+                <button type="button" class="measure-del-btn" data-fitout-del="${escapeHtml(f.id)}" title="Remove">&times;</button>
+              </div>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+
+  out.innerHTML = summaryHtml + fitoutsHtml + stagesHtml;
+  document.getElementById("btn-plan-show-2d")?.addEventListener("click", () => {
+    void setLayout2DActive(true);
+  });
+  out.querySelectorAll<HTMLButtonElement>("[data-fitout-del]").forEach((delBtn) => {
+    delBtn.addEventListener("click", () => {
+      const id = delBtn.dataset.fitoutDel;
+      if (!id) return;
+      fitoutModules = fitoutModules.filter((m) => m.id !== id);
+      persistFitoutsForCurrentAsset();
+      if (currentRenovationPlan) {
+        if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
+    }
+        renderRenovationPlan(currentRenovationPlan);
+      }
+      refreshLayout2DOverlay();
+    });
+  });
+  out.querySelectorAll<HTMLButtonElement>("[data-plan-pin]").forEach((pinBtn) => {
+    pinBtn.addEventListener("click", () => {
+      const id = Number(pinBtn.dataset.planPin);
+      if (!Number.isFinite(id)) return;
+      if (activeMode !== "mesh") {
+        void switchTab("mesh").then(() => {
+          focusPinNote(id);
+        });
+      } else {
+        focusPinNote(id);
+      }
+    });
+  });
+}
+
+let lastPlanExportFile: string | null = null;
+
+function renderPlanExportStatus(): void {
+  const statusEl = document.getElementById("plan-export-status");
+  if (!statusEl || lastPlanExportFile === null) return;
+  if (lastPlanExportFile === "") {
+    statusEl.textContent = "";
+    return;
+  }
+  statusEl.textContent = `${IntLayer.t.planExported}: ${lastPlanExportFile}`;
+}
+
+async function exportRenovationBrief(): Promise<void> {
+  if (!currentRenovationPlan) return;
+  const btn = getEl<HTMLButtonElement>("btn-export-plan");
+  const statusEl = getEl<HTMLDivElement>("plan-export-status");
+  btn.disabled = true;
+  lastPlanExportFile = null;
+  statusEl.textContent = "…";
+  try {
+    let snapshot = "";
+    try {
+      snapshot = await captureViewerImage();
+      const layoutSvg = document.getElementById("layout-2d-overlay") as SVGSVGElement | null;
+      snapshot = await compositeImageWithLayoutSVG(snapshot, layoutSvg);
+    } catch {
+      snapshot = "";
+    }
+    if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
+    }
+    const raw = await ExportRenovationBrief(
+      JSON.stringify({
+        plan: currentRenovationPlan,
+        snapshot_base64: snapshot,
+        language: IntLayer.currentLang,
+      }),
+    );
+    const res = JSON.parse(raw) as { html_path?: string; markdown_path?: string };
+    const shortName = (res.html_path || res.markdown_path || "").split(/[/\\]/).pop() || "";
+    lastPlanExportFile = shortName || "brief";
+    renderPlanExportStatus();
+  } catch (e) {
+    statusEl.textContent = `${IntLayer.t.planExportFail}: ${String(e)}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 type VisionBoxDetection = {
   label: string;
   kind: "note" | "repair" | "replace";
@@ -5153,6 +5832,49 @@ async function downscaleDataUrl(
   });
 }
 
+type AutoPinStatusState =
+  | { kind: "no_model" }
+  | { kind: "running" }
+  | { kind: "empty"; model: string }
+  | { kind: "done"; model: string; placed: number; missed: number };
+
+let lastAutoPinStatus: AutoPinStatusState | null = null;
+
+function renderAutoPinStatus(): void {
+  const status = document.getElementById("autopin-status");
+  if (!status) return;
+  if (!lastAutoPinStatus) {
+    status.textContent = "";
+    return;
+  }
+  switch (lastAutoPinStatus.kind) {
+    case "no_model":
+      status.textContent = IntLayer.t.autoPinNoModel;
+      return;
+    case "running":
+      status.textContent = IntLayer.t.autoPinRunning;
+      return;
+    case "empty":
+      status.textContent = `${lastAutoPinStatus.model}: ${IntLayer.t.autoPinEmpty}`;
+      return;
+    case "done": {
+      const { model, placed, missed } = lastAutoPinStatus;
+      if (IntLayer.currentLang === "pl") {
+        status.textContent =
+          missed > 0
+            ? `${model}: dodano ${placed} pinezek 3D (${missed} poza siatką)`
+            : `${model}: dodano ${placed} pinezek 3D`;
+      } else {
+        status.textContent =
+          missed > 0
+            ? `${model}: placed ${placed} 3D pins (${missed} missed mesh)`
+            : `${model}: placed ${placed} 3D pins`;
+      }
+      return;
+    }
+  }
+}
+
 async function runAutoPinFromVision(): Promise<void> {
   const btn = getEl<HTMLButtonElement>("btn-auto-pin");
   const status = getEl<HTMLDivElement>("autopin-status");
@@ -5160,7 +5882,8 @@ async function runAutoPinFromVision(): Promise<void> {
   const viewerUSD = getEl<any>("viewer-usd");
 
   if (!viewerUSD?.src) {
-    status.textContent = IntLayer.t.autoPinNoModel;
+    lastAutoPinStatus = { kind: "no_model" };
+    renderAutoPinStatus();
     return;
   }
   if (activeMode !== "mesh") {
@@ -5169,7 +5892,8 @@ async function runAutoPinFromVision(): Promise<void> {
   }
 
   btn.disabled = true;
-  status.textContent = IntLayer.t.autoPinRunning;
+  lastAutoPinStatus = { kind: "running" };
+  renderAutoPinStatus();
   try {
     const rawImage = await captureViewerImage();
     if (!rawImage) {
@@ -5192,7 +5916,8 @@ async function runAutoPinFromVision(): Promise<void> {
     const modelLabel = parsed.model || getSelectedModel();
     if (!detections.length) {
       showVisionBoxOverlay([]);
-      status.textContent = `${modelLabel}: ${IntLayer.t.autoPinEmpty}`;
+      lastAutoPinStatus = { kind: "empty", model: modelLabel };
+      renderAutoPinStatus();
       return;
     }
 
@@ -5203,25 +5928,17 @@ async function runAutoPinFromVision(): Promise<void> {
     for (const det of detections) {
       const hit = raycastNormalizedBox(det.x1, det.y1, det.x2, det.y2);
       if (hit) {
-        addPinNote(hit, `[AI] ${det.label}`, det.kind || "note");
+        addPinNote(hit, det.label, det.kind || "note");
         placed++;
       } else {
         missed++;
       }
     }
 
-    if (IntLayer.currentLang === "pl") {
-      status.textContent =
-        missed > 0
-          ? `${modelLabel}: dodano ${placed} pinezek 3D (${missed} poza siatką)`
-          : `${modelLabel}: dodano ${placed} pinezek 3D`;
-    } else {
-      status.textContent =
-        missed > 0
-          ? `${modelLabel}: placed ${placed} 3D pins (${missed} missed mesh)`
-          : `${modelLabel}: placed ${placed} 3D pins`;
-    }
+    lastAutoPinStatus = { kind: "done", model: modelLabel, placed, missed };
+    renderAutoPinStatus();
   } catch (err) {
+    lastAutoPinStatus = null;
     status.textContent = String(err);
   } finally {
     btn.disabled = false;
@@ -5292,6 +6009,9 @@ function setLanguage(lang: Language): void {
   setMeasureHint(false);
   renderMeasureList(getMeasurements());
   renderPinList(getPinNotes());
+  renderAutoPinStatus();
+  renderPlanExportStatus();
+  refreshLayout2DOverlay();
   renderZonesList(
     activeZonesState.length
       ? activeZonesState
@@ -5301,6 +6021,7 @@ function setLanguage(lang: Language): void {
   retranslateAgentPills();
   if (boqHudVisible) renderBoqHudContent(currentBoQReport);
   if (currentFaithfulness) renderFaithfulnessCard(currentFaithfulness);
+  if (currentRenovationPlan) renderRenovationPlan(currentRenovationPlan);
   updateDimsBadge(getEl("viewer-usd") as any);
 
   // Re-render telemetry immediately in new language
@@ -5458,30 +6179,17 @@ function renderTelemetryResultsHTML(data: any): string {
   const lang = IntLayer.currentLang || "en";
   const t = (en: string, pl: string) => (lang === "pl" ? pl : en);
 
-  let html = `<div class="telemetry-grid">`;
-
-  if (data.total_faces !== undefined) {
-    html += `
-      <div class="metric-card">
-        <span class="metric-title">${t("Polygons", "Wielokąty")}</span>
-        <span class="metric-value highlight">${data.total_faces?.toLocaleString()}</span>
-      </div>
-    `;
-  }
-
-  if (data.texture_count !== undefined) {
-    html += `
-      <div class="metric-card">
-        <span class="metric-title">${t("Textures", "Tekstury")}</span>
-        <span class="metric-value">${data.texture_count}</span>
-      </div>
-    `;
-  }
-
   const floorFromZones = activeZonesState.reduce(
     (s, z) => s + (Number(z.floor_area_m2) || 0),
     0,
   );
+  const wallsFromZones = activeZonesState.reduce(
+    (s, z) => s + (Number(z.wall_area_m2) || 0),
+    0,
+  );
+
+  // Primary renovation-facing summary: room areas + status
+  let html = `<div class="telemetry-grid">`;
   if (floorFromZones > 0) {
     html += `
       <div class="metric-card">
@@ -5489,15 +6197,15 @@ function renderTelemetryResultsHTML(data: any): string {
         <span class="metric-value highlight">${floorFromZones.toFixed(1)} m²</span>
       </div>
     `;
-  } else if (data.total_vertices !== undefined) {
+  }
+  if (wallsFromZones > 0) {
     html += `
       <div class="metric-card">
-        <span class="metric-title">${t("Vertices", "Wierzchołki")}</span>
-        <span class="metric-value">${data.total_vertices.toLocaleString()}</span>
+        <span class="metric-title">${t("Walls", "Ściany")}</span>
+        <span class="metric-value">${wallsFromZones.toFixed(1)} m²</span>
       </div>
     `;
   }
-
   if (data.status !== undefined) {
     const rawStatus = String(data.status).toLowerCase();
     const statusLabel =
@@ -5513,8 +6221,51 @@ function renderTelemetryResultsHTML(data: any): string {
       </div>
     `;
   }
-
   html += `</div>`;
+
+  // Secondary technical attestation (OpenUSD geometry + NTC compression), collapsed by default
+  let savedTotal = 0;
+  let totalTime = 0;
+  let avgReduction = 0;
+  let validFiles = 0;
+  const hasNtc =
+    Array.isArray(data.ntc_compressed_files) &&
+    data.ntc_compressed_files.length > 0;
+  if (hasNtc) {
+    data.ntc_compressed_files.forEach((file: any) => {
+      savedTotal += Number(file.vram_saved_mb) || 0;
+      totalTime += Number(file.compression_time_sec) || 0;
+      const redNum = parseFloat(String(file.vram_reduction || "").replace("%", ""));
+      if (!isNaN(redNum)) {
+        avgReduction += redNum;
+        validFiles++;
+      }
+    });
+    if (validFiles > 0) avgReduction /= validFiles;
+  }
+
+  const badgeSummary = hasNtc
+    ? `-${avgReduction.toFixed(0)}% VRAM`
+    : t("Verified", "Zweryfikowano");
+
+  let techHtml = `<div class="telemetry-grid" style="margin-bottom:8px;">`;
+  if (data.total_faces !== undefined) {
+    techHtml += `
+      <div class="metric-card">
+        <span class="metric-title">${t("Polygons", "Wielokąty")}</span>
+        <span class="metric-value highlight">${data.total_faces?.toLocaleString()}</span>
+      </div>
+    `;
+  }
+  if (data.texture_count !== undefined) {
+    techHtml += `
+      <div class="metric-card">
+        <span class="metric-title">${t("Textures", "Tekstury")}</span>
+        <span class="metric-value">${data.texture_count}</span>
+      </div>
+    `;
+  }
+  techHtml += `</div>`;
 
   const subMeta: string[] = [];
   if (typeof data.total_vertices === "number") {
@@ -5531,32 +6282,10 @@ function renderTelemetryResultsHTML(data: any): string {
     );
   }
   if (subMeta.length > 0) {
-    html += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:-4px 2px 10px;">${subMeta.join(", ")}</div>`;
+    techHtml += `<div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);margin:0 2px 10px;">${subMeta.join(", ")}</div>`;
   }
 
-  if (
-    data.ntc_compressed_files &&
-    Array.isArray(data.ntc_compressed_files) &&
-    data.ntc_compressed_files.length > 0
-  ) {
-    let savedTotal = 0;
-    let totalTime = 0;
-    let avgReduction = 0;
-    let validFiles = 0;
-
-    data.ntc_compressed_files.forEach((file: any) => {
-      savedTotal += Number(file.vram_saved_mb) || 0;
-      totalTime += Number(file.compression_time_sec) || 0;
-      let redStr = String(file.vram_reduction || "").replace("%", "");
-      let redNum = parseFloat(redStr);
-      if (!isNaN(redNum)) {
-        avgReduction += redNum;
-        validFiles++;
-      }
-    });
-
-    if (validFiles > 0) avgReduction /= validFiles;
-
+  if (hasNtc) {
     const psnrNum =
       typeof data.avg_psnr_db === "number" ? data.avg_psnr_db : null;
     const ssimNum = typeof data.avg_ssim === "number" ? data.avg_ssim : null;
@@ -5577,7 +6306,7 @@ function renderTelemetryResultsHTML(data: any): string {
             ? "var(--accent-warm)"
             : "#ef4444";
 
-    html += `
+    techHtml += `
       <div class="chart-container">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
            <span style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">${t("Texture savings", "Oszczędność tekstur")}</span>
@@ -5609,6 +6338,18 @@ function renderTelemetryResultsHTML(data: any): string {
       </div>
     `;
   }
+
+  html += `
+    <details id="tech-attestation-drawer" class="simready-card" style="margin-top:8px;">
+      <summary>
+        <span>${t("Technical attestation", "Poświadczenie techniczne")}</span>
+        <span class="simready-badge ok">${badgeSummary}</span>
+      </summary>
+      <div style="padding:10px 12px 12px; border-top:1px solid var(--border-color);">
+        ${techHtml}
+      </div>
+    </details>
+  `;
 
   return html;
 }
@@ -5684,8 +6425,13 @@ async function exportEvidencePack(): Promise<void> {
     let snapshot = "";
     try {
       snapshot = await captureViewerImage();
+      const layoutSvg = document.getElementById("layout-2d-overlay") as SVGSVGElement | null;
+      snapshot = await compositeImageWithLayoutSVG(snapshot, layoutSvg);
     } catch {
       snapshot = "";
+    }
+    if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
     }
     const pack = {
       schema: "nequ3d.evidence_pack.v1",
@@ -5759,12 +6505,20 @@ function downloadDataUrl(filename: string, dataUrl: string): void {
 function humanizeTwinEventType(raw: string, isPl: boolean): string {
   const key = raw.toLowerCase();
   const map: Record<string, [string, string]> = {
+    "ai.evaluated": ["AI evaluated", "Ocena AI"],
     "advice.evaluated": ["Advice scored", "Ocena rady"],
+    "scan.processed": ["Scan processed", "Skan przetworzony"],
     "pipeline.completed": ["Scan processed", "Skan przetworzony"],
-    "annotations.saved": ["Notes saved", "Notatki zapisane"],
-    "boq.exported": ["BoQ exported", "Przedmiar wyeksportowany"],
-    "agent.finished": ["Agent finished", "Agent zakończył"],
+    "provenance.attested": ["Provenance signed", "Podpis integralności"],
+    "vision.detected": ["Vision detected", "Detekcja wizyjna"],
+    "objects.located": ["Objects located", "Wykryto obiekty"],
     "locate.completed": ["Detection done", "Detekcja gotowa"],
+    "annotations.saved": ["Notes saved", "Notatki zapisane"],
+    "plan.generated": ["Plan generated", "Wygenerowano plan"],
+    "plan.exported": ["Brief exported", "Wyeksportowano brief"],
+    "boq.exported": ["BoQ exported", "Przedmiar wyeksportowany"],
+    "agent.completed": ["Agent completed", "Agent zakończył"],
+    "agent.finished": ["Agent finished", "Agent zakończył"],
   };
   for (const [k, labels] of Object.entries(map)) {
     if (key.includes(k) || key === k) return isPl ? labels[1] : labels[0];

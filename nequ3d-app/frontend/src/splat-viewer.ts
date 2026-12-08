@@ -716,7 +716,9 @@ export async function mountSplatViewer(
   await unmountSplatViewer();
   disposed = false;
   hostEl = host;
-  host.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">Loading 3DGS…</div>`;
+  if (!host.querySelector(".measure-hint")) {
+    host.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">Loading 3DGS…</div>`;
+  }
 
   let mod: any;
   try {
