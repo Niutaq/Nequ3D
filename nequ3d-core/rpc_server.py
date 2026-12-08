@@ -2,6 +2,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,21 @@ from pipeline import pipeline_pb2, pipeline_pb2_grpc
 ansi_escape = re.compile(r"(?:\x1B[@-_]|[\x80-\x9F])[0-?]*[ -/]*[@-~]|[\x00-\x1F\x7F]")
 
 
+def _prune_old_jobs(workspace: str, keep: int = 2) -> None:
+    """Keep only the most recent `keep` job-* directories in workspace."""
+    try:
+        keep_n = max(0, int(os.environ.get("NEQU3D_KEEP_JOBS", keep)))
+        jobs = []
+        for entry in os.scandir(workspace):
+            if entry.is_dir() and entry.name.startswith("job-"):
+                jobs.append((entry.stat().st_mtime, entry.path))
+        jobs.sort(key=lambda item: item[0], reverse=True)
+        for _, stale_path in jobs[keep_n:]:
+            shutil.rmtree(stale_path, ignore_errors=True)
+    except Exception as exc:
+        logger.warning("Failed to prune old job directories", extra={"error": str(exc)})
+
+
 def _grpc_parent_ctx(context):
     try:
         md = context.invocation_metadata() if context and hasattr(context, "invocation_metadata") else None
@@ -90,6 +106,7 @@ class NtcPipelineService(pipeline_pb2_grpc.NtcPipelineServiceServicer):
                 raise ValueError("file_name must be a plain file name")
             workspace = os.environ.get("NEQU3D_WORKSPACE", "/tmp/workspace")
             os.makedirs(workspace, exist_ok=True)
+            _prune_old_jobs(workspace)
             model_dir = tempfile.mkdtemp(prefix="job-", dir=workspace)
             file_path = os.path.join(model_dir, name)
             logger.info("Downloading model from MinIO", extra={"object_key": request.s3_object_key})

@@ -95,3 +95,27 @@ func TestRenderRenovationPlanMarkdownAndHTML(t *testing.T) {
 		t.Fatalf("unexpected html output")
 	}
 }
+
+func TestBuildGroundedFitoutProposalsClampsToExtents(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"id":6,"text":"cabinet","kind":"note","position":{"x":9.5,"y":0.0,"z":9.5}},
+		{"id":1,"text":"Balcony ... what to do with it?","kind":"note","position":{"x":0.2,"y":0.0,"z":-4.2}}
+	]`)
+	pins := parsePlannerPins(raw)
+	if len(pins) != 2 || pins[1].Point[0] != 9.5 {
+		t.Fatalf("expected position field parsed, got %+v", pins)
+	}
+	ext := &PlanRoomExtents{MinX: -1.95, MaxX: 1.95, MinZ: -4.75, MaxZ: 4.75, FloorY: 0}
+	fitouts := buildGroundedFitoutProposals(pins, ext, "dodatkowe biurko", true)
+	if len(fitouts) != 3 {
+		t.Fatalf("expected 3 fitout proposals (balcony, cabinet, desk from notes), got %d", len(fitouts))
+	}
+	for _, f := range fitouts {
+		if f.CenterX-f.WidthM/2 < ext.MinX-0.01 || f.CenterX+f.WidthM/2 > ext.MaxX+0.01 {
+			t.Fatalf("fitout %s X out of room bounds: %+v", f.Label, f)
+		}
+		if f.CenterZ-f.DepthM/2 < ext.MinZ-0.01 || f.CenterZ+f.DepthM/2 > ext.MaxZ+0.01 {
+			t.Fatalf("fitout %s Z out of room bounds: %+v", f.Label, f)
+		}
+	}
+}

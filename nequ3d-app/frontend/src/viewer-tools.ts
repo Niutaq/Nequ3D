@@ -18,14 +18,17 @@ import {
   MeshBasicMaterial,
   Plane,
   PlaneGeometry,
+  Raycaster,
+  Vector2,
   Vector3,
   type BufferAttribute,
   type BufferGeometry,
+  type Camera,
   type Material,
   type Object3D,
 } from "three";
 
-export type ToolMode = "orbit" | "measure" | "section" | "pin";
+export type ToolMode = "orbit" | "measure" | "section" | "pin" | "fitout";
 export type SectionAxis = "x" | "y" | "z";
 
 export type MeasurePoint = {
@@ -433,7 +436,114 @@ export function readModelExtents(viewer: ModelViewerEl | null): {
 
 function applyCameraControls(): void {
   if (!boundViewer) return;
-  boundViewer.cameraControls = true;
+  boundViewer.cameraControls = toolMode !== "fitout";
+}
+
+export type RoomFloorBounds = {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  floorY: number;
+  midY: number;
+};
+
+export function readRoomFloorBounds(viewerEl?: HTMLElement | null): RoomFloorBounds | null {
+  const viewer = (viewerEl as ModelViewerEl | null) ?? boundViewer;
+  const ext = readModelExtents(viewer);
+  if (!ext) return null;
+  const scale = unitScale || 1;
+  const halfX = ext.size.x / 2;
+  const halfY = ext.size.y / 2;
+  const halfZ = ext.size.z / 2;
+  const cx = ext.center.x * scale;
+  const cy = ext.center.y * scale;
+  const cz = ext.center.z * scale;
+  return {
+    minX: cx - halfX,
+    maxX: cx + halfX,
+    minZ: cz - halfZ,
+    maxZ: cz + halfZ,
+    floorY: cy - halfY,
+    midY: cy,
+  };
+}
+
+export function projectLocalPointToViewport(
+  viewerEl: HTMLElement | null,
+  xMeters: number,
+  yMeters: number,
+  zMeters: number,
+): { x: number; y: number } | null {
+  const viewer = (viewerEl as ModelViewerEl | null) ?? boundViewer;
+  if (!viewer) return null;
+  const scene = getMvScene(viewer) as any;
+  const camera = scene?.camera as Camera | undefined;
+  if (!scene || !camera) return null;
+  const rect = viewer.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+
+  const scale = unitScale || 1;
+  const local = new Vector3(xMeters / scale, yMeters / scale, zMeters / scale);
+  const targetObj = (scene.target as Object3D | undefined) ?? (scene as Object3D);
+  targetObj.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+
+  const world = targetObj.localToWorld(local);
+  world.project(camera);
+  if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return null;
+
+  return {
+    x: (world.x * 0.5 + 0.5) * rect.width,
+    y: (-world.y * 0.5 + 0.5) * rect.height,
+  };
+}
+
+const layoutRaycaster = new Raycaster();
+
+export function unprojectViewportToHorizontalPlane(
+  viewerEl: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+  planeYMeters: number,
+): { x: number; z: number } | null {
+  const viewer = (viewerEl as ModelViewerEl | null) ?? boundViewer;
+  if (!viewer) return null;
+  const scene = getMvScene(viewer) as any;
+  const camera = scene?.camera as Camera | undefined;
+  if (!scene || !camera) return null;
+  const rect = viewer.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+
+  const scale = unitScale || 1;
+  const ndc = new Vector2(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  const targetObj = (scene.target as Object3D | undefined) ?? (scene as Object3D);
+  targetObj.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+
+  const planeOriginWorld = targetObj.localToWorld(
+    new Vector3(0, planeYMeters / scale, 0),
+  );
+  const upWorld = new Vector3(0, 1, 0)
+    .transformDirection(targetObj.matrixWorld)
+    .normalize();
+  const worldPlane = new Plane().setFromNormalAndCoplanarPoint(
+    upWorld,
+    planeOriginWorld,
+  );
+
+  layoutRaycaster.setFromCamera(ndc, camera);
+  const hitWorld = new Vector3();
+  if (!layoutRaycaster.ray.intersectPlane(worldPlane, hitWorld)) return null;
+
+  const hitLocal = targetObj.worldToLocal(hitWorld);
+  return {
+    x: hitLocal.x * scale,
+    z: hitLocal.z * scale,
+  };
 }
 
 function handlePinClick(viewer: ModelViewerEl, e: MouseEvent): void {

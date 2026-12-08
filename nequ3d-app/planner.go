@@ -28,32 +28,56 @@ type PlannerPin struct {
 	CreatedAt string     `json:"createdAt,omitempty"`
 }
 
-// PlannerPinInput accepts either object {x,y,z} or [x,y,z] coordinates from the UI.
+// PlannerPinInput accepts either object {x,y,z} or [x,y,z] coordinates from the UI (under "position" or "point").
 type rawPlannerPin struct {
 	ID        int             `json:"id"`
 	Text      string          `json:"text"`
 	Kind      string          `json:"kind"`
 	Point     json.RawMessage `json:"point"`
+	Position  json.RawMessage `json:"position"`
 	CreatedAt string          `json:"createdAt,omitempty"`
+}
+
+// PlanRoomExtents describes the horizontal footprint bounds (in meters) used to ground 2D fit-out modules.
+type PlanRoomExtents struct {
+	MinX   float64 `json:"min_x"`
+	MaxX   float64 `json:"max_x"`
+	MinZ   float64 `json:"min_z"`
+	MaxZ   float64 `json:"max_z"`
+	FloorY float64 `json:"floor_y"`
+}
+
+// FitoutProposal represents a 2D floorplan fit-out module anchored in room coordinates.
+type FitoutProposal struct {
+	ID        string  `json:"id"`
+	Label     string  `json:"label"`
+	WidthM    float64 `json:"width_m"`
+	DepthM    float64 `json:"depth_m"`
+	CenterX   float64 `json:"center_x"`
+	CenterZ   float64 `json:"center_z"`
+	PinRef    int     `json:"pin_ref,omitempty"`
+	Clearance string  `json:"clearance"` // "ok" | "tight"
+	Source    string  `json:"source"`    // "ai" | "user"
 }
 
 // RenovationPlanRequest carries current twin state for generating a structured renovation plan.
 type RenovationPlanRequest struct {
-	AssetName        string          `json:"asset_name"`
-	AssetPath        string          `json:"asset_path"`
-	Language         string          `json:"language"` // "en" | "pl"
-	Model            string          `json:"model"`
-	Scope            string          `json:"scope"` // "refresh" | "full" | "rental"
-	Notes            string          `json:"notes,omitempty"`
-	ImageBase64      string          `json:"image_base64,omitempty"`
-	AreaBasis        string          `json:"area_basis,omitempty"`
-	RepairRatePlnM2  float64         `json:"repair_rate_pln_m2,omitempty"`
-	ReplaceRatePlnM2 float64         `json:"replace_rate_pln_m2,omitempty"`
-	MetersPerUnit    float64         `json:"meters_per_unit,omitempty"`
-	Zones            json.RawMessage `json:"zones"`
-	Annotations      json.RawMessage `json:"annotations"`
-	Measurements     json.RawMessage `json:"measurements"`
-	Telemetry        json.RawMessage `json:"telemetry"`
+	AssetName        string           `json:"asset_name"`
+	AssetPath        string           `json:"asset_path"`
+	Language         string           `json:"language"` // "en" | "pl"
+	Model            string           `json:"model"`
+	Scope            string           `json:"scope"` // "refresh" | "full" | "rental"
+	Notes            string           `json:"notes,omitempty"`
+	ImageBase64      string           `json:"image_base64,omitempty"`
+	AreaBasis        string           `json:"area_basis,omitempty"`
+	RepairRatePlnM2  float64          `json:"repair_rate_pln_m2,omitempty"`
+	ReplaceRatePlnM2 float64          `json:"replace_rate_pln_m2,omitempty"`
+	MetersPerUnit    float64          `json:"meters_per_unit,omitempty"`
+	RoomExtents      *PlanRoomExtents `json:"room_extents,omitempty"`
+	Zones            json.RawMessage  `json:"zones"`
+	Annotations      json.RawMessage  `json:"annotations"`
+	Measurements     json.RawMessage  `json:"measurements"`
+	Telemetry        json.RawMessage  `json:"telemetry"`
 }
 
 // RenovationTask represents one actionable work item anchored to 3D pins or zones.
@@ -103,6 +127,7 @@ type RenovationPlanReport struct {
 	EstimatedTotalPln float64           `json:"estimated_total_pln"`
 	Currency          string            `json:"currency"`
 	Stages            []RenovationStage `json:"stages"`
+	Fitouts           []FitoutProposal  `json:"fitouts,omitempty"`
 	Grounding         PlanGrounding     `json:"grounding"`
 	MarkdownPath      string            `json:"markdown_path,omitempty"`
 	HTMLPath          string            `json:"html_path,omitempty"`
@@ -153,16 +178,22 @@ func parsePlannerPins(raw json.RawMessage) []PlannerPin {
 		if it.ID <= 0 || strings.TrimSpace(it.Text) == "" {
 			continue
 		}
+		rawCoord := it.Point
+		if len(rawCoord) == 0 {
+			rawCoord = it.Position
+		}
 		var pt [3]float64
 		var ptObj struct {
 			X float64 `json:"x"`
 			Y float64 `json:"y"`
 			Z float64 `json:"z"`
 		}
-		if err := json.Unmarshal(it.Point, &ptObj); err == nil {
-			pt = [3]float64{ptObj.X, ptObj.Y, ptObj.Z}
-		} else {
-			_ = json.Unmarshal(it.Point, &pt)
+		if len(rawCoord) > 0 {
+			if err := json.Unmarshal(rawCoord, &ptObj); err == nil && (ptObj.X != 0 || ptObj.Y != 0 || ptObj.Z != 0 || strings.Contains(string(rawCoord), "{")) {
+				pt = [3]float64{ptObj.X, ptObj.Y, ptObj.Z}
+			} else {
+				_ = json.Unmarshal(rawCoord, &pt)
+			}
 		}
 		kind := strings.ToLower(strings.TrimSpace(it.Kind))
 		if kind == "" {
@@ -674,6 +705,137 @@ func computeEstimatedDays(stages []RenovationStage) float64 {
 	return math.Round((totalHours/7.5)*10) / 10
 }
 
+type fitoutPreset struct {
+	keywords []string
+	labelEn  string
+	labelPl  string
+	widthM   float64
+	depthM   float64
+}
+
+var fitoutPresets = []fitoutPreset{
+	{[]string{"cabinet", "wardrobe", "shelf", "szaf", "zabudow", "regał", "garderob"}, "Built-in wardrobe", "Zabudowa szafy", 1.60, 0.60},
+	{[]string{"kitchen", "counter", "kuchn", "blat", "aneks"}, "Kitchenette unit", "Zabudowa kuchenna", 1.80, 0.65},
+	{[]string{"desk", "table", "biurk", "stół"}, "Workstation / desk", "Strefa biurka", 1.40, 0.70},
+	{[]string{"bed", "łóżk"}, "Bed zone", "Strefa łóżka", 2.00, 1.60},
+	{[]string{"sofa", "couch", "kanap"}, "Lounge / sofa", "Strefa wypoczynku", 2.00, 0.90},
+	{[]string{"balcon", "terrace", "balkon", "taras"}, "Balcony deck / seating", "Aranżacja balkonu", 1.50, 0.90},
+	{[]string{"sink", "vanity", "umywalk", "zlew", "bathroom", "łazienk"}, "Vanity / wet module", "Moduł łazienkowy", 1.10, 0.60},
+}
+
+func clampFitoutToExtents(item FitoutProposal, ext *PlanRoomExtents) FitoutProposal {
+	if ext == nil {
+		item.Clearance = "ok"
+		return item
+	}
+	roomW := ext.MaxX - ext.MinX
+	roomD := ext.MaxZ - ext.MinZ
+	if roomW <= 0.2 || roomD <= 0.2 {
+		item.Clearance = "ok"
+		return item
+	}
+
+	// Orient deeper dimension along deeper room axis if needed, and cap to 85% of room span
+	if item.WidthM > roomW*0.85 && item.DepthM <= roomW*0.85 && item.WidthM <= roomD*0.85 {
+		item.WidthM, item.DepthM = item.DepthM, item.WidthM
+	}
+	if item.WidthM > roomW*0.85 {
+		item.WidthM = math.Round(roomW*0.80*100) / 100
+	}
+	if item.DepthM > roomD*0.85 {
+		item.DepthM = math.Round(roomD*0.80*100) / 100
+	}
+
+	minCX := ext.MinX + item.WidthM/2
+	maxCX := ext.MaxX - item.WidthM/2
+	if minCX <= maxCX {
+		item.CenterX = math.Max(minCX, math.Min(maxCX, item.CenterX))
+	} else {
+		item.CenterX = (ext.MinX + ext.MaxX) / 2
+	}
+
+	minCZ := ext.MinZ + item.DepthM/2
+	maxCZ := ext.MaxZ - item.DepthM/2
+	if minCZ <= maxCZ {
+		item.CenterZ = math.Max(minCZ, math.Min(maxCZ, item.CenterZ))
+	} else {
+		item.CenterZ = (ext.MinZ + ext.MaxZ) / 2
+	}
+
+	item.CenterX = math.Round(item.CenterX*100) / 100
+	item.CenterZ = math.Round(item.CenterZ*100) / 100
+
+	passX := roomW - item.WidthM
+	passZ := roomD - item.DepthM
+	if math.Min(passX, passZ) < 0.80 {
+		item.Clearance = "tight"
+	} else {
+		item.Clearance = "ok"
+	}
+	return item
+}
+
+func buildGroundedFitoutProposals(pins []PlannerPin, ext *PlanRoomExtents, notes string, isPl bool) []FitoutProposal {
+	var out []FitoutProposal
+	usedPreset := map[int]bool{}
+
+	for _, p := range pins {
+		low := strings.ToLower(p.Text)
+		for idx, pr := range fitoutPresets {
+			if containsAnyWord(low, pr.keywords...) {
+				if usedPreset[idx] && len(out) >= 5 {
+					break
+				}
+				usedPreset[idx] = true
+				item := FitoutProposal{
+					ID:      fmt.Sprintf("fit-%d", len(out)+1),
+					Label:   ternaryStr(isPl, pr.labelPl, pr.labelEn),
+					WidthM:  pr.widthM,
+					DepthM:  pr.depthM,
+					CenterX: p.Point[0],
+					CenterZ: p.Point[2],
+					PinRef:  p.ID,
+					Source:  "ai",
+				}
+				out = append(out, clampFitoutToExtents(item, ext))
+				break
+			}
+		}
+		if len(out) >= 5 {
+			break
+		}
+	}
+
+	// Also honor user's explicit fit-out goal in notes if not already covered by pins
+	lowNotes := strings.ToLower(strings.TrimSpace(notes))
+	if lowNotes != "" && len(out) < 5 {
+		for idx, pr := range fitoutPresets {
+			if !usedPreset[idx] && containsAnyWord(lowNotes, pr.keywords...) {
+				cx, cz := 0.0, 0.0
+				if ext != nil {
+					cx = ext.MinX + pr.widthM/2 + 0.15
+					cz = (ext.MinZ + ext.MaxZ) / 2
+				}
+				item := FitoutProposal{
+					ID:      fmt.Sprintf("fit-%d", len(out)+1),
+					Label:   ternaryStr(isPl, pr.labelPl, pr.labelEn),
+					WidthM:  pr.widthM,
+					DepthM:  pr.depthM,
+					CenterX: cx,
+					CenterZ: cz,
+					Source:  "ai",
+				}
+				out = append(out, clampFitoutToExtents(item, ext))
+				usedPreset[idx] = true
+				if len(out) >= 5 {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
 func buildFallbackPlanSummary(rep RenovationPlanReport, isPl bool) string {
 	if isPl {
 		return fmt.Sprintf(
@@ -728,6 +890,7 @@ func (a *App) GenerateRenovationPlan(payloadJSON string) (string, error) {
 
 	summary, refinedStages, modelUsed := refinePlanWithOllama(llmCtx, req, pins, boq, baseStages, isPl)
 	validatedStages, grounding := validatePlanGrounding(refinedStages, pins)
+	fitouts := buildGroundedFitoutProposals(pins, req.RoomExtents, req.Notes, isPl)
 
 	report := RenovationPlanReport{
 		SchemaVersion:     1,
@@ -744,6 +907,7 @@ func (a *App) GenerateRenovationPlan(payloadJSON string) (string, error) {
 		EstimatedTotalPln: boq.EstimatedTotalPln,
 		Currency:          "PLN",
 		Stages:            validatedStages,
+		Fitouts:           fitouts,
 		Grounding:         grounding,
 	}
 	if strings.TrimSpace(report.Summary) == "" {
@@ -810,6 +974,22 @@ func renderRenovationPlanMarkdown(rep RenovationPlanReport, isPl bool) string {
 		}
 		b.WriteString("\n")
 	}
+	if len(rep.Fitouts) > 0 {
+		if isPl {
+			b.WriteString("## Moduły zabudowy (Rzut 2D)\n\n| Moduł | Wymiary (m) | Kotwica | Przejście |\n|---|---|---|---|\n")
+		} else {
+			b.WriteString("## 2D Fit-out Modules\n\n| Module | Dimensions (m) | Anchor | Clearance |\n|---|---|---|---|\n")
+		}
+		for _, f := range rep.Fitouts {
+			pinStr := "-"
+			if f.PinRef > 0 {
+				pinStr = fmt.Sprintf("P%d", f.PinRef)
+			}
+			clr := ternaryStr(f.Clearance == "tight", ternaryStr(isPl, "< 0.80 m (wąsko)", "< 0.80 m (tight)"), "≥ 0.80 m OK")
+			fmt.Fprintf(&b, "| %s | %.2f × %.2f | %s | %s |\n", f.Label, f.WidthM, f.DepthM, pinStr, clr)
+		}
+		b.WriteString("\n")
+	}
 	return b.String()
 }
 
@@ -872,6 +1052,26 @@ th{background:#f1f5f9;font-size:0.78rem;text-transform:uppercase}
 				escapeHTMLText(t.Action),
 				refs,
 				t.EstimatedHours,
+			)
+		}
+		b.WriteString("</tbody></table>")
+	}
+	if len(rep.Fitouts) > 0 {
+		fmt.Fprintf(&b, "<h2>%s</h2><table><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th></tr></thead><tbody>",
+			ternaryStr(isPl, "Moduły zabudowy (Rzut 2D)", "2D Fit-out Modules"),
+			ternaryStr(isPl, "Moduł", "Module"),
+			ternaryStr(isPl, "Wymiary", "Dimensions"),
+			ternaryStr(isPl, "Kotwica", "Anchor"),
+			ternaryStr(isPl, "Przejście", "Clearance"),
+		)
+		for _, f := range rep.Fitouts {
+			pinStr := "-"
+			if f.PinRef > 0 {
+				pinStr = fmt.Sprintf(`<span class="pill">P%d</span>`, f.PinRef)
+			}
+			clr := ternaryStr(f.Clearance == "tight", ternaryStr(isPl, "< 0.80 m (wąsko)", "< 0.80 m (tight)"), "≥ 0.80 m OK")
+			fmt.Fprintf(&b, "<tr><td><strong>%s</strong></td><td>%.2f × %.2f m</td><td>%s</td><td>%s</td></tr>",
+				escapeHTMLText(f.Label), f.WidthM, f.DepthM, pinStr, escapeHTMLText(clr),
 			)
 		}
 		b.WriteString("</tbody></table>")

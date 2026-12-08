@@ -20,6 +20,7 @@ import (
 	pb "changeme/pipeline_rpc/pipeline"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/lifecycle"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -725,6 +726,9 @@ func (a *App) ProcessModel(absolutePath string, bpp string, steps string) (strin
 		}
 	}
 
+	ensureMinioRetention(rootCtx, minioClient, bucketName, 7)
+	ensureMinioRetention(rootCtx, minioClient, "processed-models", 7)
+
 	objectKey := fmt.Sprintf("%s-%s", rand.Text(), fileName)
 
 	tSha := time.Now()
@@ -891,6 +895,25 @@ func enrichTelemetryWithTrace(telemetryJSON string, traceID string, edgeTimings 
 		return telemetryJSON
 	}
 	return string(out)
+}
+
+func ensureMinioRetention(ctx context.Context, client *minio.Client, bucket string, days int) {
+	if days <= 0 || client == nil {
+		return
+	}
+	cfg := lifecycle.NewConfiguration()
+	cfg.Rules = []lifecycle.Rule{
+		{
+			ID:     "nequ3d-expire-7d",
+			Status: "Enabled",
+			Expiration: lifecycle.Expiration{
+				Days: lifecycle.ExpirationDays(days),
+			},
+		},
+	}
+	if err := client.SetBucketLifecycle(ctx, bucket, cfg); err != nil {
+		fmt.Printf("[Wails Backend] Warning: lifecycle policy on %s: %v\n", bucket, err)
+	}
 }
 
 // remapTwinPathsForHost rewrites Core container twin paths to the Windows workspace mount.

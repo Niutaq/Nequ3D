@@ -45,6 +45,7 @@ import {
   isSectionEnabled,
   loadPinNotes,
   readModelExtents,
+  readRoomFloorBounds,
   reattachPinHotspots,
   removeMeasurement,
   removePinNote,
@@ -70,6 +71,12 @@ import {
   type SectionAxis,
   type ToolMode,
 } from "./viewer-tools";
+import {
+  bindFitoutDrawGesture,
+  compositeImageWithLayoutSVG,
+  renderLayout2DOverlay,
+  type FitoutModule,
+} from "./layout-overlay";
 import {
   convertViewerMeshToSplatBuffer,
   mountSplatViewer,
@@ -696,6 +703,20 @@ style.textContent = `
     overflow: hidden;
   }
   .vision-box-overlay[hidden] { display: none; }
+  .layout-2d-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 24;
+    overflow: hidden;
+  }
+  .layout-2d-overlay.drawing {
+    pointer-events: auto;
+    cursor: crosshair;
+  }
+  .layout-2d-overlay[hidden] { display: none; }
   .vision-box {
     position: absolute;
     border: 2px solid var(--accent-teal);
@@ -1907,6 +1928,7 @@ function initUI(): void {
             <button id="btn-rot-y" class="view-tab" title="Rotate Y">Y</button>
             <button id="btn-rot-z" class="view-tab" title="Rotate Z">Z</button>
             <button id="btn-top-view" class="view-tab" data-i18n="topViewBtn"></button>
+            <button id="btn-layout-2d" class="view-tab" data-i18n="layoutBtn"></button>
           </div>
           <div class="viewer-chrome-meta">
             <div id="dims-badge" class="dims-badge" hidden></div>
@@ -1943,6 +1965,7 @@ function initUI(): void {
           <button type="button" class="tool-btn active" data-tool="orbit" data-i18n="toolOrbit"></button>
           <button type="button" class="tool-btn" data-tool="measure" data-i18n="toolMeasure"></button>
           <button type="button" class="tool-btn" data-tool="pin" data-i18n="toolPin"></button>
+          <button type="button" class="tool-btn" data-tool="fitout" data-i18n="toolFitout"></button>
           <button type="button" class="tool-btn" data-tool="section" data-i18n="toolSection"></button>
           <div class="tool-sep"></div>
           <button type="button" class="tool-btn" id="btn-clear-measure" data-i18n="measureClear"></button>
@@ -1955,6 +1978,7 @@ function initUI(): void {
           }
         </div>
 
+        <svg id="layout-2d-overlay" class="layout-2d-overlay" hidden></svg>
         <div id="vision-box-overlay" class="vision-box-overlay" hidden></div>
 
         <div id="pin-popover" class="pin-popover" hidden>
@@ -2753,6 +2777,78 @@ function initNavHud(): void {
 let pendingPinPoint: MeasurePoint | null = null;
 let pendingPinKind = "note";
 let topViewActive = false;
+let layout2DActive = false;
+let fitoutModules: FitoutModule[] = [];
+let fitoutDraftRect: { x1: number; z1: number; x2: number; z2: number } | null = null;
+
+function getFitoutStorageKey(assetPath = currentAbsolutePath): string | null {
+  const clean = assetPath.trim().toLowerCase().replace(/\\/g, "/");
+  return clean ? `nequ3d.fitouts.${clean}` : null;
+}
+
+function persistFitoutsForCurrentAsset(): void {
+  const key = getFitoutStorageKey();
+  if (!key) return;
+  try {
+    if (!fitoutModules.length) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(fitoutModules));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function restoreFitoutsForCurrentAsset(): void {
+  const key = getFitoutStorageKey();
+  if (!key) {
+    fitoutModules = [];
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : null;
+    fitoutModules = Array.isArray(parsed) ? (parsed as FitoutModule[]) : [];
+  } catch {
+    fitoutModules = [];
+  }
+}
+
+function refreshLayout2DOverlay(): void {
+  const svg = document.getElementById("layout-2d-overlay") as SVGSVGElement | null;
+  const btn = document.getElementById("btn-layout-2d");
+  if (!svg) return;
+  const visible = layout2DActive && activeMode === "mesh";
+  svg.toggleAttribute("hidden", !visible);
+  svg.classList.toggle("drawing", visible && getToolMode() === "fitout");
+  btn?.classList.toggle("active", visible);
+  if (!visible) return;
+  const viewer = document.getElementById("viewer-usd");
+  renderLayout2DOverlay(svg, viewer, fitoutModules, fitoutDraftRect, {
+    ok: IntLayer.t.fitoutClearanceOk,
+    tight: IntLayer.t.fitoutClearanceTight,
+    draftLabel: IntLayer.t.fitoutDefaultLabel,
+  });
+}
+
+async function setLayout2DActive(next: boolean): Promise<void> {
+  if (next) {
+    if (activeMode !== "mesh") {
+      await switchTab("mesh");
+    }
+    if (!topViewActive) {
+      toggleTopView();
+    }
+  }
+  layout2DActive = next;
+  if (!next && getToolMode() === "fitout") {
+    activateToolMode("orbit");
+  }
+  refreshLayout2DOverlay();
+  window.setTimeout(refreshLayout2DOverlay, 140);
+  window.setTimeout(refreshLayout2DOverlay, 380);
+}
 
 function openPinPopover(point: MeasurePoint): void {
   pendingPinPoint = point;
@@ -2927,12 +3023,19 @@ function toggleTopView(): void {
   } else {
     viewer.cameraOrbit = "auto auto auto";
     viewer.fieldOfView = "auto";
+    if (layout2DActive) {
+      layout2DActive = false;
+    }
   }
+  window.setTimeout(refreshLayout2DOverlay, 120);
 }
 
 function activateToolMode(mode: ToolMode): void {
   setToolMode(mode);
   if (mode === "section") setSectionEnabled(true);
+  if (mode === "fitout") {
+    void setLayout2DActive(true);
+  }
   if (mode !== "pin") {
     pendingPinPoint = null;
     getEl<HTMLDivElement>("pin-popover").hidden = true;
@@ -2947,6 +3050,10 @@ function activateToolMode(mode: ToolMode): void {
     hint.hidden = false;
     hint.classList.remove("pending");
     hint.textContent = IntLayer.t.pinHint;
+  } else if (mode === "fitout") {
+    hint.hidden = false;
+    hint.classList.remove("pending");
+    hint.textContent = IntLayer.t.fitoutHint;
   } else if (mode === "measure") {
     hint.hidden = false;
     setMeasureHint(false);
@@ -2962,6 +3069,7 @@ function activateToolMode(mode: ToolMode): void {
     applySectionPlane();
   }
   syncSectionUI();
+  refreshLayout2DOverlay();
 }
 
 function setMeasureHint(pending: boolean): void {
@@ -3204,6 +3312,55 @@ function attachEventListeners(): void {
   });
   getEl<HTMLButtonElement>("btn-top-view").addEventListener("click", () => {
     toggleTopView();
+  });
+  getEl<HTMLButtonElement>("btn-layout-2d").addEventListener("click", () => {
+    void setLayout2DActive(!layout2DActive);
+  });
+
+  const layoutSvg = getEl<HTMLElement>("layout-2d-overlay") as unknown as SVGSVGElement;
+  bindFitoutDrawGesture(
+    layoutSvg,
+    () => document.getElementById("viewer-usd"),
+    () => layout2DActive && activeMode === "mesh" && getToolMode() === "fitout",
+    (draft) => {
+      fitoutDraftRect = draft;
+      refreshLayout2DOverlay();
+    },
+    (rect) => {
+      const noteGoal = (document.getElementById("plan-notes") as HTMLInputElement | null)?.value.trim() || "";
+      const userIdx = fitoutModules.filter((m) => m.source === "user").length + 1;
+      const label = noteGoal
+        ? noteGoal.slice(0, 22)
+        : `${IntLayer.t.fitoutDefaultLabel} #${userIdx}`;
+      fitoutModules.push({
+        id: `user-fit-${Date.now()}`,
+        label,
+        width_m: rect.widthM,
+        depth_m: rect.depthM,
+        center_x: rect.centerX,
+        center_z: rect.centerZ,
+        clearance: "ok",
+        source: "user",
+      });
+      persistFitoutsForCurrentAsset();
+      if (currentRenovationPlan) {
+        if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
+    }
+        renderRenovationPlan(currentRenovationPlan);
+      }
+      activateToolMode("orbit");
+      refreshLayout2DOverlay();
+    },
+  );
+
+  getEl("viewer-usd").addEventListener("camera-change", () => {
+    if (layout2DActive && activeMode === "mesh") {
+      refreshLayout2DOverlay();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (layout2DActive) refreshLayout2DOverlay();
   });
 
 
@@ -3621,8 +3778,11 @@ async function hydrateViewers(telemetry: PipelineTelemetry): Promise<void> {
   clearZoneHighlight();
   clearMeasurements();
   restorePinsForCurrentAsset();
+  restoreFitoutsForCurrentAsset();
   topViewActive = false;
+  layout2DActive = false;
   getEl<HTMLButtonElement>("btn-top-view").classList.remove("active");
+  refreshLayout2DOverlay();
 
   // Reset camera framing when loading a fresh processed model
   viewerUSD.cameraOrbit = "auto auto auto";
@@ -4096,6 +4256,11 @@ async function switchTab(mode: ViewerMode): Promise<void> {
       }
     }
   }
+  if (mode !== "mesh" && layout2DActive) {
+    refreshLayout2DOverlay();
+  } else if (mode === "mesh" && layout2DActive) {
+    window.setTimeout(refreshLayout2DOverlay, 60);
+  }
 }
 
 function setQualityAvailability(available: boolean): void {
@@ -4127,6 +4292,10 @@ async function routeSelectedAsset(path: string): Promise<void> {
   }
 
   setMeshPath(path);
+  lastAutoPinStatus = null;
+  renderAutoPinStatus();
+  lastPlanExportFile = null;
+  renderPlanExportStatus();
   setQualityAvailability(false);
 
   if (isMeshRenderable(path)) {
@@ -4149,8 +4318,11 @@ function setMeshPath(path: string): void {
   clearZoneHighlight();
   clearMeasurements();
   restorePinsForCurrentAsset();
+  restoreFitoutsForCurrentAsset();
   topViewActive = false;
+  layout2DActive = false;
   getEl<HTMLButtonElement>("btn-top-view").classList.remove("active");
+  refreshLayout2DOverlay();
   getEl<HTMLDivElement>("file-path").textContent = path;
   getEl<HTMLButtonElement>("analyze-btn").disabled = false;
 }
@@ -5315,6 +5487,7 @@ type RenovationPlanData = {
       estimated_hours: number;
     }>;
   }>;
+  fitouts?: FitoutModule[];
   grounding: {
     score_pct: number;
     verdict: string;
@@ -5361,6 +5534,7 @@ async function generateRenovationPlan(): Promise<void> {
     }
 
     const boqBase = JSON.parse(buildBoQPayload());
+    const bounds = readRoomFloorBounds(document.getElementById("viewer-usd"));
     const payload = {
       ...boqBase,
       asset_name: currentAbsolutePath
@@ -5372,13 +5546,32 @@ async function generateRenovationPlan(): Promise<void> {
       scope,
       notes,
       image_base64: image,
+      room_extents: bounds
+        ? {
+            min_x: bounds.minX,
+            max_x: bounds.maxX,
+            min_z: bounds.minZ,
+            max_z: bounds.maxZ,
+            floor_y: bounds.floorY,
+          }
+        : undefined,
       zones,
     };
 
     const raw = await GenerateRenovationPlan(JSON.stringify(payload));
     const parsed = JSON.parse(raw) as RenovationPlanData;
+    const userDrawn = fitoutModules.filter((m) => m.source === "user");
+    const aiProposed = (parsed.fitouts || []).map((f) => ({
+      ...f,
+      clearance: (f.clearance === "tight" ? "tight" : "ok") as "ok" | "tight",
+      source: "ai" as const,
+    }));
+    fitoutModules = [...userDrawn, ...aiProposed];
+    parsed.fitouts = fitoutModules.slice();
+    persistFitoutsForCurrentAsset();
     currentRenovationPlan = parsed;
     renderRenovationPlan(parsed);
+    refreshLayout2DOverlay();
     exportBtn.disabled = false;
   } catch (e) {
     out.innerHTML = `<div class="measure-hint" style="color:#ef4444;">${escapeHtml(String(e))}</div>`;
@@ -5448,7 +5641,53 @@ function renderRenovationPlan(plan: RenovationPlanData | null): void {
     })
     .join("");
 
-  out.innerHTML = summaryHtml + stagesHtml;
+  const fitouts = plan.fitouts || [];
+  const fitoutsHtml = fitouts.length
+    ? `
+      <div class="plan-stage-card">
+        <div class="plan-stage-head">
+          <span>${escapeHtml(IntLayer.t.fitoutSectionTitle)}</span>
+          <button type="button" class="plan-pin-btn" id="btn-plan-show-2d">${escapeHtml(IntLayer.t.layoutBtn)}</button>
+        </div>
+        ${fitouts
+          .map((f) => {
+            const clrTxt =
+              f.clearance === "tight"
+                ? IntLayer.t.fitoutClearanceTight
+                : IntLayer.t.fitoutClearanceOk;
+            const clrColor = f.clearance === "tight" ? "var(--accent-warm)" : "var(--accent-teal)";
+            return `
+              <div class="plan-task-row" style="flex-direction:row;align-items:center;justify-content:space-between;">
+                <div style="min-width:0;">
+                  <div style="font-size:0.75rem;font-weight:600;color:var(--text-main);">${escapeHtml(f.label)}</div>
+                  <div style="font-family:var(--font-mono);font-size:0.68rem;color:${clrColor};">${f.width_m.toFixed(2)} × ${f.depth_m.toFixed(2)} m · ${escapeHtml(clrTxt)}</div>
+                </div>
+                <button type="button" class="measure-del-btn" data-fitout-del="${escapeHtml(f.id)}" title="Remove">&times;</button>
+              </div>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+
+  out.innerHTML = summaryHtml + fitoutsHtml + stagesHtml;
+  document.getElementById("btn-plan-show-2d")?.addEventListener("click", () => {
+    void setLayout2DActive(true);
+  });
+  out.querySelectorAll<HTMLButtonElement>("[data-fitout-del]").forEach((delBtn) => {
+    delBtn.addEventListener("click", () => {
+      const id = delBtn.dataset.fitoutDel;
+      if (!id) return;
+      fitoutModules = fitoutModules.filter((m) => m.id !== id);
+      persistFitoutsForCurrentAsset();
+      if (currentRenovationPlan) {
+        if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
+    }
+        renderRenovationPlan(currentRenovationPlan);
+      }
+      refreshLayout2DOverlay();
+    });
+  });
   out.querySelectorAll<HTMLButtonElement>("[data-plan-pin]").forEach((pinBtn) => {
     pinBtn.addEventListener("click", () => {
       const id = Number(pinBtn.dataset.planPin);
@@ -5464,18 +5703,36 @@ function renderRenovationPlan(plan: RenovationPlanData | null): void {
   });
 }
 
+let lastPlanExportFile: string | null = null;
+
+function renderPlanExportStatus(): void {
+  const statusEl = document.getElementById("plan-export-status");
+  if (!statusEl || lastPlanExportFile === null) return;
+  if (lastPlanExportFile === "") {
+    statusEl.textContent = "";
+    return;
+  }
+  statusEl.textContent = `${IntLayer.t.planExported}: ${lastPlanExportFile}`;
+}
+
 async function exportRenovationBrief(): Promise<void> {
   if (!currentRenovationPlan) return;
   const btn = getEl<HTMLButtonElement>("btn-export-plan");
   const statusEl = getEl<HTMLDivElement>("plan-export-status");
   btn.disabled = true;
+  lastPlanExportFile = null;
   statusEl.textContent = "…";
   try {
     let snapshot = "";
     try {
       snapshot = await captureViewerImage();
+      const layoutSvg = document.getElementById("layout-2d-overlay") as SVGSVGElement | null;
+      snapshot = await compositeImageWithLayoutSVG(snapshot, layoutSvg);
     } catch {
       snapshot = "";
+    }
+    if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
     }
     const raw = await ExportRenovationBrief(
       JSON.stringify({
@@ -5486,9 +5743,8 @@ async function exportRenovationBrief(): Promise<void> {
     );
     const res = JSON.parse(raw) as { html_path?: string; markdown_path?: string };
     const shortName = (res.html_path || res.markdown_path || "").split(/[/\\]/).pop() || "";
-    statusEl.textContent = shortName
-      ? `${IntLayer.t.planExported}: ${shortName}`
-      : IntLayer.t.planExported;
+    lastPlanExportFile = shortName || "brief";
+    renderPlanExportStatus();
   } catch (e) {
     statusEl.textContent = `${IntLayer.t.planExportFail}: ${String(e)}`;
   } finally {
@@ -5576,6 +5832,49 @@ async function downscaleDataUrl(
   });
 }
 
+type AutoPinStatusState =
+  | { kind: "no_model" }
+  | { kind: "running" }
+  | { kind: "empty"; model: string }
+  | { kind: "done"; model: string; placed: number; missed: number };
+
+let lastAutoPinStatus: AutoPinStatusState | null = null;
+
+function renderAutoPinStatus(): void {
+  const status = document.getElementById("autopin-status");
+  if (!status) return;
+  if (!lastAutoPinStatus) {
+    status.textContent = "";
+    return;
+  }
+  switch (lastAutoPinStatus.kind) {
+    case "no_model":
+      status.textContent = IntLayer.t.autoPinNoModel;
+      return;
+    case "running":
+      status.textContent = IntLayer.t.autoPinRunning;
+      return;
+    case "empty":
+      status.textContent = `${lastAutoPinStatus.model}: ${IntLayer.t.autoPinEmpty}`;
+      return;
+    case "done": {
+      const { model, placed, missed } = lastAutoPinStatus;
+      if (IntLayer.currentLang === "pl") {
+        status.textContent =
+          missed > 0
+            ? `${model}: dodano ${placed} pinezek 3D (${missed} poza siatką)`
+            : `${model}: dodano ${placed} pinezek 3D`;
+      } else {
+        status.textContent =
+          missed > 0
+            ? `${model}: placed ${placed} 3D pins (${missed} missed mesh)`
+            : `${model}: placed ${placed} 3D pins`;
+      }
+      return;
+    }
+  }
+}
+
 async function runAutoPinFromVision(): Promise<void> {
   const btn = getEl<HTMLButtonElement>("btn-auto-pin");
   const status = getEl<HTMLDivElement>("autopin-status");
@@ -5583,7 +5882,8 @@ async function runAutoPinFromVision(): Promise<void> {
   const viewerUSD = getEl<any>("viewer-usd");
 
   if (!viewerUSD?.src) {
-    status.textContent = IntLayer.t.autoPinNoModel;
+    lastAutoPinStatus = { kind: "no_model" };
+    renderAutoPinStatus();
     return;
   }
   if (activeMode !== "mesh") {
@@ -5592,7 +5892,8 @@ async function runAutoPinFromVision(): Promise<void> {
   }
 
   btn.disabled = true;
-  status.textContent = IntLayer.t.autoPinRunning;
+  lastAutoPinStatus = { kind: "running" };
+  renderAutoPinStatus();
   try {
     const rawImage = await captureViewerImage();
     if (!rawImage) {
@@ -5615,7 +5916,8 @@ async function runAutoPinFromVision(): Promise<void> {
     const modelLabel = parsed.model || getSelectedModel();
     if (!detections.length) {
       showVisionBoxOverlay([]);
-      status.textContent = `${modelLabel}: ${IntLayer.t.autoPinEmpty}`;
+      lastAutoPinStatus = { kind: "empty", model: modelLabel };
+      renderAutoPinStatus();
       return;
     }
 
@@ -5633,18 +5935,10 @@ async function runAutoPinFromVision(): Promise<void> {
       }
     }
 
-    if (IntLayer.currentLang === "pl") {
-      status.textContent =
-        missed > 0
-          ? `${modelLabel}: dodano ${placed} pinezek 3D (${missed} poza siatką)`
-          : `${modelLabel}: dodano ${placed} pinezek 3D`;
-    } else {
-      status.textContent =
-        missed > 0
-          ? `${modelLabel}: placed ${placed} 3D pins (${missed} missed mesh)`
-          : `${modelLabel}: placed ${placed} 3D pins`;
-    }
+    lastAutoPinStatus = { kind: "done", model: modelLabel, placed, missed };
+    renderAutoPinStatus();
   } catch (err) {
+    lastAutoPinStatus = null;
     status.textContent = String(err);
   } finally {
     btn.disabled = false;
@@ -5715,6 +6009,9 @@ function setLanguage(lang: Language): void {
   setMeasureHint(false);
   renderMeasureList(getMeasurements());
   renderPinList(getPinNotes());
+  renderAutoPinStatus();
+  renderPlanExportStatus();
+  refreshLayout2DOverlay();
   renderZonesList(
     activeZonesState.length
       ? activeZonesState
@@ -6128,8 +6425,13 @@ async function exportEvidencePack(): Promise<void> {
     let snapshot = "";
     try {
       snapshot = await captureViewerImage();
+      const layoutSvg = document.getElementById("layout-2d-overlay") as SVGSVGElement | null;
+      snapshot = await compositeImageWithLayoutSVG(snapshot, layoutSvg);
     } catch {
       snapshot = "";
+    }
+    if (currentRenovationPlan) {
+      currentRenovationPlan.fitouts = fitoutModules.slice();
     }
     const pack = {
       schema: "nequ3d.evidence_pack.v1",
