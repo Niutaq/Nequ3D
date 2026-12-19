@@ -53,6 +53,7 @@ import {
   setMeasureCompleteListener,
   setMeasurementsListener,
   setPendingListener,
+  setPinInspectListener,
   setPinSurfaceClickListener,
   setPinsListener,
   setSectionAxis,
@@ -62,12 +63,15 @@ import {
   setHeatmapRadiusM,
   setToolMode,
   setUnitScale,
+  updatePinNote,
   getHeatmapRadiusM,
   isHeatmapEnabled,
   refreshDamageHeatmap,
   type MeasurePoint,
   type Measurement,
   type PinNote,
+  type PinPriority,
+  type PinStatus,
   type SectionAxis,
   type ToolMode,
 } from "./viewer-tools";
@@ -623,10 +627,122 @@ style.textContent = `
     border: 1px solid rgba(245, 158, 11, 0.72);
     background: rgba(11, 15, 23, 0.88); color: #f8fafc;
     font-family: var(--font-sans); font-size: 0.72rem; font-weight: 600;
-    transform: translate(-12px, -50%); cursor: default; pointer-events: none;
+    transform: translate(-12px, -50%); cursor: pointer; pointer-events: auto;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42), 0 0 0 3px rgba(245, 158, 11, 0.16);
     max-width: 210px;
+    transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
+  .pin-hotspot:hover {
+    transform: translate(-12px, -50%) scale(1.05);
+    border-color: var(--accent-teal);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55), 0 0 0 3px var(--accent-teal-dim);
+  }
+  .pin-hotspot.kind-replace {
+    border-color: rgba(239, 68, 68, 0.82);
+  }
+  .pin-hotspot.status-done {
+    border-color: rgba(20, 184, 166, 0.85);
+    opacity: 0.88;
+  }
+  .pin-hotspot.status-done .pin-badge {
+    background: var(--accent-teal);
+    color: #042f2e;
+  }
+  model-viewer[data-tool-active="true"] .pin-hotspot {
+    pointer-events: none;
+  }
+
+  .pin-inspector-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 48;
+    background: rgba(5, 8, 14, 0.52);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .pin-inspector-backdrop[hidden] { display: none; }
+  .pin-inspector-window {
+    width: 100%;
+    max-width: 400px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    padding: 14px 16px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    color: var(--text-main);
+    animation: blurReveal 0.16s ease;
+  }
+  .pin-insp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .pin-insp-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .pin-insp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pin-insp-field label {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .pin-insp-field input,
+  .pin-insp-field select,
+  .pin-insp-field textarea {
+    background: var(--bg-panel);
+    color: var(--text-main);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    outline: none;
+    box-sizing: border-box;
+    width: 100%;
+  }
+  .pin-insp-field textarea {
+    resize: vertical;
+    min-height: 64px;
+    line-height: 1.4;
+  }
+  .pin-insp-field input:focus,
+  .pin-insp-field select:focus,
+  .pin-insp-field textarea:focus {
+    border-color: var(--accent-teal);
+  }
+  .pin-insp-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 4px;
+  }
+  .domain-warn-banner {
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.48);
+    background: rgba(245, 158, 11, 0.13);
+    color: var(--accent-warm);
+    font-size: 0.72rem;
+    line-height: 1.35;
+  }
+  .domain-warn-banner[hidden] { display: none; }
   .pin-hotspot .pin-badge {
     background: var(--accent-warm); color: #0b0f17;
     border-radius: 999px; padding: 1px 6px; font-family: var(--font-mono);
@@ -715,6 +831,17 @@ style.textContent = `
   .layout-2d-overlay.drawing {
     pointer-events: auto;
     cursor: crosshair;
+  }
+  .layout-2d-overlay:not(.drawing) .fitout-tag-group {
+    pointer-events: all;
+  }
+  .layout-2d-overlay:not(.drawing) .fitout-del-hit {
+    pointer-events: all;
+    cursor: pointer;
+  }
+  .layout-2d-overlay:not(.drawing) .fitout-del-hit:hover circle {
+    fill: rgba(239, 68, 68, 0.42);
+    stroke: #fca5a5;
   }
   .layout-2d-overlay[hidden] { display: none; }
   .vision-box {
@@ -1990,6 +2117,81 @@ function initUI(): void {
           <input type="text" id="pin-input" name="pin-input" autocomplete="off" data-i18n-placeholder="pinPlaceholder" placeholder="Note…" />
           <button type="button" id="btn-pin-confirm" class="nav-reset-btn" data-i18n="pinAdd"></button>
           <button type="button" id="btn-pin-cancel" class="nav-reset-btn" data-i18n="pinCancel"></button>
+          <div id="pin-domain-warn" class="domain-warn-banner" style="width:100%;" hidden></div>
+        </div>
+
+        <div id="pin-inspector-modal" class="pin-inspector-backdrop" hidden>
+          <div class="pin-inspector-window" role="dialog" aria-modal="true">
+            <div class="pin-insp-head">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="pin-insp-badge" style="background:var(--accent-warm);color:#0b0f17;border-radius:999px;padding:2px 8px;font-family:var(--font-mono);font-size:0.74rem;font-weight:800;">P1</span>
+                <span style="font-family:var(--font-mono);font-size:0.78rem;font-weight:700;" data-i18n="pinInspTitle"></span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="pin-insp-coords" style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-muted);"></span>
+                <button type="button" id="btn-pin-insp-close" class="measure-del-btn" aria-label="Close">&times;</button>
+              </div>
+            </div>
+
+            <div class="pin-insp-field">
+              <label for="pin-insp-title" data-i18n="pinInspName"></label>
+              <input type="text" id="pin-insp-title" autocomplete="off" />
+            </div>
+
+            <div class="pin-insp-grid">
+              <div class="pin-insp-field">
+                <label for="pin-insp-kind" data-i18n="pinInspKind"></label>
+                <select id="pin-insp-kind">
+                  <option value="note" data-i18n="pinKindNote"></option>
+                  <option value="repair" data-i18n="pinKindRepair"></option>
+                  <option value="replace" data-i18n="pinKindReplace"></option>
+                </select>
+              </div>
+              <div class="pin-insp-field">
+                <label for="pin-insp-priority" data-i18n="pinInspPriority"></label>
+                <select id="pin-insp-priority">
+                  <option value="" data-i18n="pinInspPrioAuto"></option>
+                  <option value="P1">P1</option>
+                  <option value="P2">P2</option>
+                  <option value="P3">P3</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="pin-insp-grid">
+              <div class="pin-insp-field">
+                <label for="pin-insp-status" data-i18n="pinInspStatus"></label>
+                <select id="pin-insp-status">
+                  <option value="todo" data-i18n="pinStatusTodo"></option>
+                  <option value="in_progress" data-i18n="pinStatusProg"></option>
+                  <option value="done" data-i18n="pinStatusDone"></option>
+                </select>
+              </div>
+              <div class="pin-insp-field">
+                <label for="pin-insp-cost" data-i18n="pinInspCost"></label>
+                <input type="number" id="pin-insp-cost" min="0" step="50" placeholder="0" />
+              </div>
+            </div>
+
+            <div class="pin-insp-field">
+              <label for="pin-insp-details" data-i18n="pinInspDetails"></label>
+              <textarea id="pin-insp-details" data-i18n-placeholder="pinInspDetailsPh" placeholder="Guidelines, dimensions, materials..."></textarea>
+            </div>
+
+            <div id="pin-insp-domain-warn" class="domain-warn-banner" hidden data-i18n="domainWarnInspector"></div>
+
+            <div class="pin-insp-actions">
+              <button type="button" id="btn-pin-insp-save" class="technical-button primary" style="flex:1;padding:9px 12px;font-size:0.78rem;">
+                <span data-i18n="pinInspSave"></span>
+              </button>
+              <button type="button" id="btn-pin-insp-focus" class="technical-button" style="padding:9px 12px;font-size:0.76rem;">
+                <span data-i18n="pinInspFocus"></span>
+              </button>
+              <button type="button" id="btn-pin-insp-delete" class="technical-button" style="padding:9px 12px;font-size:0.76rem;color:#ef4444;border-color:rgba(239,68,68,0.4);">
+                <span data-i18n="pinInspDelete"></span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <div id="nav-hud" class="nav-hud" hidden>
@@ -2066,6 +2268,7 @@ function initUI(): void {
                 </div>
                 <input type="range" id="section-slider-panel" name="section-slider-panel" min="0" max="100" value="50">
                 <div id="measure-list" class="measure-list"></div>
+                <div id="fitout-list" class="measure-list" hidden></div>
               </div>
 
               <div class="dnd-block" data-dnd-id="tools-pins" draggable="false">
@@ -2418,10 +2621,13 @@ function initViewerToolsUI(): void {
   });
 
   getEl<HTMLButtonElement>("btn-clear-measure").addEventListener("click", () => {
-    // Only clear temporary A->B measurements; 3D notes stay persistent until explicitly deleted
+    // Clear temporary A->B measurements; when 2D Plan or Fit-out mode is active, also clear 2D fit-out sketches. 3D notes stay persistent.
     clearMeasurements();
     renderMeasureList([]);
     setMeasureHint(false);
+    if (layout2DActive || getToolMode() === "fitout") {
+      clearAllFitoutModules();
+    }
   });
 
   const syncSectionSliders = (raw: string) => {
@@ -2486,22 +2692,39 @@ function initViewerToolsUI(): void {
     void refreshTwinBoQ();
   });
   setPinSurfaceClickListener((point) => openPinPopover(point));
+  setPinInspectListener((note) => openPinInspector(note.id));
   setPendingListener((pending) => setMeasureHint(pending));
   setMeasureCompleteListener(() => {
     activateToolMode("orbit");
   });
 
+  initPinInspectorModal();
+
   const pinPopover = getEl<HTMLDivElement>("pin-popover");
   const pinInput = getEl<HTMLInputElement>("pin-input");
+  const pinDomainWarn = getEl<HTMLDivElement>("pin-domain-warn");
+  pinInput.addEventListener("input", () => {
+    pinDomainWarn.hidden = true;
+  });
   const commitPin = () => {
     if (!pendingPinPoint) {
       pinPopover.hidden = true;
       return;
     }
     const text = pinInput.value.trim();
-    if (text) {
-      addPinNote(pendingPinPoint, text, pendingPinKind);
+    if (!text) {
+      pendingPinPoint = null;
+      pinPopover.hidden = true;
+      activateToolMode("orbit");
+      return;
     }
+    if (!isClientBuildingDomainText(text)) {
+      pinDomainWarn.textContent = IntLayer.t.domainBlockedPin;
+      pinDomainWarn.hidden = false;
+      return;
+    }
+    pinDomainWarn.hidden = true;
+    addPinNote(pendingPinPoint, text, pendingPinKind);
     pendingPinPoint = null;
     pinInput.value = "";
     pinPopover.hidden = true;
@@ -2510,6 +2733,7 @@ function initViewerToolsUI(): void {
   const cancelPin = () => {
     pendingPinPoint = null;
     pinInput.value = "";
+    pinDomainWarn.hidden = true;
     pinPopover.hidden = true;
   };
   getEl("pin-kind-row")
@@ -2804,6 +3028,7 @@ function restoreFitoutsForCurrentAsset(): void {
   const key = getFitoutStorageKey();
   if (!key) {
     fitoutModules = [];
+    renderFitoutList();
     return;
   }
   try {
@@ -2813,6 +3038,87 @@ function restoreFitoutsForCurrentAsset(): void {
   } catch {
     fitoutModules = [];
   }
+  renderFitoutList();
+}
+
+function removeFitoutModule(id: string): void {
+  if (!id) return;
+  fitoutModules = fitoutModules.filter((m) => m.id !== id);
+  persistFitoutsForCurrentAsset();
+  renderFitoutList();
+  if (currentRenovationPlan) {
+    currentRenovationPlan.fitouts = fitoutModules.slice();
+    renderRenovationPlan(currentRenovationPlan);
+  }
+  refreshLayout2DOverlay();
+}
+
+function clearAllFitoutModules(): void {
+  if (!fitoutModules.length) return;
+  fitoutModules = [];
+  fitoutDraftRect = null;
+  persistFitoutsForCurrentAsset();
+  renderFitoutList();
+  if (currentRenovationPlan) {
+    currentRenovationPlan.fitouts = [];
+    renderRenovationPlan(currentRenovationPlan);
+  }
+  refreshLayout2DOverlay();
+}
+
+function renderFitoutList(): void {
+  const list = document.getElementById("fitout-list") as HTMLDivElement | null;
+  if (!list) return;
+  if (!fitoutModules.length) {
+    list.innerHTML = "";
+    list.hidden = true;
+    return;
+  }
+  list.hidden = false;
+  const delTitle =
+    IntLayer.currentLang === "pl" ? "Usuń moduł zabudowy" : "Delete fit-out module";
+  const rowsHtml = fitoutModules
+    .map((f) => {
+      const clrTxt =
+        f.clearance === "tight"
+          ? IntLayer.t.fitoutClearanceTight
+          : IntLayer.t.fitoutClearanceOk;
+      const clrColor =
+        f.clearance === "tight" ? "var(--accent-warm)" : "var(--accent-teal)";
+      return `
+        <div class="measure-row clickable" data-fitout-focus="${escapeHtml(f.id)}" style="justify-content:space-between;gap:8px;">
+          <div style="min-width:0;display:flex;flex-direction:column;gap:2px;">
+            <span class="measure-text" style="font-weight:600;" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</span>
+            <span style="font-family:var(--font-mono);font-size:0.67rem;color:${clrColor};">${f.width_m.toFixed(2)}×${f.depth_m.toFixed(2)} m · ${escapeHtml(clrTxt)}</span>
+          </div>
+          <button type="button" class="measure-del-btn" data-fitout-item-del="${escapeHtml(f.id)}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
+        </div>`;
+    })
+    .join("");
+
+  list.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border-color);">
+      <span class="telemetry-label" style="font-size:0.66rem;">${escapeHtml(IntLayer.t.fitoutSectionTitle)} (${fitoutModules.length})</span>
+      <button type="button" id="btn-fitout-clear-all" class="technical-button" style="padding:2px 7px;font-size:0.65rem;">${escapeHtml(IntLayer.t.fitoutClearBtn)}</button>
+    </div>
+    ${rowsHtml}`;
+
+  list.querySelector("#btn-fitout-clear-all")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearAllFitoutModules();
+  });
+  list.querySelectorAll<HTMLElement>("[data-fitout-focus]").forEach((row) => {
+    row.addEventListener("click", () => {
+      void setLayout2DActive(true);
+    });
+  });
+  list.querySelectorAll<HTMLButtonElement>("[data-fitout-item-del]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.fitoutItemDel;
+      if (id) removeFitoutModule(id);
+    });
+  });
 }
 
 function refreshLayout2DOverlay(): void {
@@ -2825,11 +3131,21 @@ function refreshLayout2DOverlay(): void {
   btn?.classList.toggle("active", visible);
   if (!visible) return;
   const viewer = document.getElementById("viewer-usd");
-  renderLayout2DOverlay(svg, viewer, fitoutModules, fitoutDraftRect, {
-    ok: IntLayer.t.fitoutClearanceOk,
-    tight: IntLayer.t.fitoutClearanceTight,
-    draftLabel: IntLayer.t.fitoutDefaultLabel,
-  });
+  const deleteTitle =
+    IntLayer.currentLang === "pl" ? "Usuń moduł zabudowy" : "Delete fit-out module";
+  renderLayout2DOverlay(
+    svg,
+    viewer,
+    fitoutModules,
+    fitoutDraftRect,
+    {
+      ok: IntLayer.t.fitoutClearanceOk,
+      tight: IntLayer.t.fitoutClearanceTight,
+      draftLabel: IntLayer.t.fitoutDefaultLabel,
+      deleteTitle,
+    },
+    (id) => removeFitoutModule(id),
+  );
 }
 
 async function setLayout2DActive(next: boolean): Promise<void> {
@@ -2907,6 +3223,156 @@ function restorePinsForCurrentAsset(): void {
   clearPinNotes();
 }
 
+const CLIENT_OFF_TOPIC_WORDS = [
+  "przepis na", "pierog", "obiad", "ciasto", "pizza", "burger", "sushi", "banan", "banana",
+  "wiersz", "poem", "haiku", "żart", "dowcip", "joke", "horoskop", "horoscope",
+  "bitcoin", "ethereum", "krypto", "crypto", "forex", "fortnite", "minecraft", "valorant",
+  "fizzbuzz", "leetcode", "bubble sort", "chomik", "selfie",
+];
+
+const CLIENT_BUILDING_WORDS = [
+  "ścian", "scian", "podłog", "podlog", "sufit", "dach", "okn", "drzwi", "balkon", "taras",
+  "łazien", "lazien", "kuchn", "pokój", "pokoj", "salon", "szaf", "zabudow", "mebl", "łóżk",
+  "kanap", "sofa", "biurk", "stół", "blat", "krzes", "lustr", "lamp", "oświetl", "gniazd",
+  "prąd", "rur", "zlew", "umywalk", "toalet", "wc", "prysznic", "płytk", "panel", "parkiet",
+  "malow", "tynk", "gładź", "pęk", "wilgo", "pleś", "uszkodz", "usterk", "remont", "napraw",
+  "wymian", "montaż", "demontaż", "izolac", "grzejnik", "elewac",
+  "wall", "floor", "ceiling", "roof", "window", "door", "balcon", "bath", "kitchen", "room",
+  "wardrobe", "cabinet", "shelf", "bed", "desk", "table", "chair", "mirror", "lamp", "light",
+  "pipe", "sink", "toilet", "shower", "tile", "paint", "plaster", "crack", "moist", "mold",
+  "leak", "damage", "defect", "renovat", "repair", "replace", "install", "fitout", "fit-out",
+];
+
+const CLIENT_NOISE_EXACT = new Set([
+  "hmmm", "hmm", "hm", "uhh", "idk", "xd", "xdd", "lol", "wtf", "test", "asdf", "qwerty", "blabla",
+]);
+
+function isClientBuildingDomainText(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const letterChars: string[] = [];
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch.toLowerCase() !== ch.toUpperCase()) {
+      letterChars.push(ch.toLowerCase());
+    }
+  }
+  const letters = letterChars.join("");
+  if (letters.length < 2) return false;
+  if (CLIENT_NOISE_EXACT.has(letters)) return false;
+  if (new Set(letterChars).size === 1) return false;
+  const low = trimmed.toLowerCase();
+  if (CLIENT_BUILDING_WORDS.some((w) => low.includes(w))) return true;
+  if (CLIENT_OFF_TOPIC_WORDS.some((w) => low.includes(w))) return false;
+  return true;
+}
+
+let activeInspectedPinId: number | null = null;
+
+function openPinInspector(pinId: number): void {
+  const note = getPinNotes().find((p) => p.id === pinId);
+  if (!note) return;
+  activeInspectedPinId = note.id;
+
+  const modal = getEl<HTMLDivElement>("pin-inspector-modal");
+  getEl("pin-insp-badge").textContent = `P${note.id}`;
+  getEl("pin-insp-coords").textContent = `(${note.position.x.toFixed(2)}, ${note.position.y.toFixed(2)}, ${note.position.z.toFixed(2)} m)`;
+  getEl<HTMLInputElement>("pin-insp-title").value = note.text;
+  getEl<HTMLSelectElement>("pin-insp-kind").value = String(note.kind || "note").toLowerCase();
+  getEl<HTMLSelectElement>("pin-insp-priority").value = note.priority || "";
+  getEl<HTMLSelectElement>("pin-insp-status").value = note.status || "todo";
+  getEl<HTMLInputElement>("pin-insp-cost").value = note.costPln && note.costPln > 0 ? String(note.costPln) : "";
+  getEl<HTMLTextAreaElement>("pin-insp-details").value = note.details || "";
+
+  const warn = getEl<HTMLDivElement>("pin-insp-domain-warn");
+  warn.hidden = isClientBuildingDomainText(`${note.text} ${note.details || ""}`);
+  modal.hidden = false;
+  window.setTimeout(() => getEl<HTMLInputElement>("pin-insp-title").focus(), 20);
+}
+
+function closePinInspector(): void {
+  activeInspectedPinId = null;
+  const modal = document.getElementById("pin-inspector-modal") as HTMLDivElement | null;
+  if (modal) modal.hidden = true;
+}
+
+function initPinInspectorModal(): void {
+  const modal = getEl<HTMLDivElement>("pin-inspector-modal");
+  const titleInput = getEl<HTMLInputElement>("pin-insp-title");
+  const detailsInput = getEl<HTMLTextAreaElement>("pin-insp-details");
+  const warn = getEl<HTMLDivElement>("pin-insp-domain-warn");
+
+  const syncDomainWarn = () => {
+    const combined = `${titleInput.value} ${detailsInput.value}`.trim();
+    warn.hidden = !combined || isClientBuildingDomainText(combined);
+  };
+  titleInput.addEventListener("input", syncDomainWarn);
+  detailsInput.addEventListener("input", syncDomainWarn);
+
+  getEl<HTMLButtonElement>("btn-pin-insp-close").addEventListener("click", closePinInspector);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closePinInspector();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal.hidden) {
+      closePinInspector();
+    }
+  });
+
+  getEl<HTMLButtonElement>("btn-pin-insp-focus").addEventListener("click", () => {
+    if (activeInspectedPinId === null) return;
+    const id = activeInspectedPinId;
+    if (activeMode !== "mesh") {
+      void switchTab("mesh").then(() => focusPinNote(id));
+    } else {
+      focusPinNote(id);
+    }
+  });
+
+  getEl<HTMLButtonElement>("btn-pin-insp-delete").addEventListener("click", () => {
+    if (activeInspectedPinId === null) return;
+    const id = activeInspectedPinId;
+    closePinInspector();
+    removePinNote(id);
+  });
+
+  getEl<HTMLButtonElement>("btn-pin-insp-save").addEventListener("click", () => {
+    if (activeInspectedPinId === null) return;
+    const title = titleInput.value.trim();
+    if (!title || !isClientBuildingDomainText(`${title} ${detailsInput.value}`)) {
+      warn.textContent = IntLayer.t.domainBlockedPin;
+      warn.hidden = false;
+      return;
+    }
+    const kind = getEl<HTMLSelectElement>("pin-insp-kind").value || "note";
+    const prioRaw = getEl<HTMLSelectElement>("pin-insp-priority").value;
+    const priority: PinPriority | undefined =
+      prioRaw === "P1" || prioRaw === "P2" || prioRaw === "P3" ? prioRaw : undefined;
+    const statusRaw = getEl<HTMLSelectElement>("pin-insp-status").value;
+    const status: PinStatus =
+      statusRaw === "in_progress" || statusRaw === "done" ? statusRaw : "todo";
+    const costNum = Number(getEl<HTMLInputElement>("pin-insp-cost").value);
+    const details = detailsInput.value.trim();
+
+    updatePinNote(activeInspectedPinId, {
+      text: title,
+      kind,
+      priority,
+      status,
+      costPln: Number.isFinite(costNum) && costNum > 0 ? costNum : undefined,
+      details: details || undefined,
+    });
+    refreshLayout2DOverlay();
+    closePinInspector();
+  });
+}
+
+function pinStatusLabel(status?: PinStatus): string {
+  if (status === "done") return IntLayer.t.pinStatusDone;
+  if (status === "in_progress") return IntLayer.t.pinStatusProg;
+  return "";
+}
+
 function pinKindLabel(kind: string): string {
   const k = String(kind || "note").toLowerCase();
   if (k === "repair") return IntLayer.t.pinKindRepair;
@@ -2959,15 +3425,33 @@ function renderPinList(items: PinNote[]): void {
     .map((p) => {
       const kind = String(p.kind || "note").toLowerCase();
       const created = formatPinTime(p.createdAt);
+      const statusTxt = pinStatusLabel(p.status);
+      const prioHtml = p.priority
+        ? `<span class="prio-badge ${p.priority.toLowerCase()}" style="margin-right:0;">${escapeHtml(p.priority)}</span>`
+        : "";
+      const statusHtml = statusTxt
+        ? `<span class="pin-kind-chip" style="${p.status === "done" ? "border-color:rgba(20,184,166,0.5);color:var(--accent-teal);" : ""}">${escapeHtml(statusTxt)}</span>`
+        : "";
+      const costHtml =
+        p.costPln && p.costPln > 0
+          ? `<span style="color:var(--accent-teal);font-weight:700;">${Math.round(p.costPln)} PLN</span>`
+          : "";
+      const detailsHtml = p.details
+        ? `<div style="font-size:0.71rem;color:var(--text-muted);line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(p.details)}">${escapeHtml(p.details)}</div>`
+        : "";
       return `
-      <div class="measure-row pin-row">
+      <div class="measure-row pin-row clickable" data-pin-inspect="${p.id}">
         <div class="pin-row-head">
           <span style="color:var(--accent-warm);font-weight:700;flex-shrink:0;">P${p.id}</span>
-          <span class="measure-text" title="${escapeHtml(p.text)}">${escapeHtml(p.text)}</span>
+          <span class="measure-text" title="${escapeHtml(p.text)}">${p.status === "done" ? "✓ " : ""}${escapeHtml(p.text)}</span>
           <button type="button" class="measure-del-btn" data-pin-del="${p.id}" title="${delTitle}" aria-label="${delTitle}">&times;</button>
         </div>
+        ${detailsHtml}
         <div class="pin-meta">
+          ${prioHtml}
           <span class="pin-kind-chip ${escapeHtml(kind)}">${escapeHtml(pinKindLabel(kind))}</span>
+          ${statusHtml}
+          ${costHtml}
           ${created ? `<span>${escapeHtml(created)}</span>` : ""}
           <span title="${escapeHtml(evidenceLabel)}">${escapeHtml(evidenceLabel)}</span>
         </div>
@@ -2978,9 +3462,18 @@ function renderPinList(items: PinNote[]): void {
   list.innerHTML = rows;
 
   list.querySelectorAll<HTMLButtonElement>("[data-pin-del]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
       const id = Number(btn.dataset.pinDel);
       if (Number.isFinite(id)) removePinNote(id);
+    });
+  });
+  list.querySelectorAll<HTMLDivElement>("[data-pin-inspect]").forEach((row) => {
+    row.addEventListener("click", () => {
+      const id = Number(row.dataset.pinInspect);
+      if (!Number.isFinite(id)) return;
+      focusPinNote(id);
+      openPinInspector(id);
     });
   });
 
@@ -3343,10 +3836,9 @@ function attachEventListeners(): void {
         source: "user",
       });
       persistFitoutsForCurrentAsset();
+      renderFitoutList();
       if (currentRenovationPlan) {
-        if (currentRenovationPlan) {
-      currentRenovationPlan.fitouts = fitoutModules.slice();
-    }
+        currentRenovationPlan.fitouts = fitoutModules.slice();
         renderRenovationPlan(currentRenovationPlan);
       }
       activateToolMode("orbit");
@@ -5488,6 +5980,8 @@ type RenovationPlanData = {
     }>;
   }>;
   fitouts?: FitoutModule[];
+  ignored_pin_ids?: number[];
+  domain_notice?: string;
   grounding: {
     score_pct: number;
     verdict: string;
@@ -5569,6 +6063,7 @@ async function generateRenovationPlan(): Promise<void> {
     fitoutModules = [...userDrawn, ...aiProposed];
     parsed.fitouts = fitoutModules.slice();
     persistFitoutsForCurrentAsset();
+    renderFitoutList();
     currentRenovationPlan = parsed;
     renderRenovationPlan(parsed);
     refreshLayout2DOverlay();
@@ -5595,7 +6090,12 @@ function renderRenovationPlan(plan: RenovationPlanData | null): void {
         ? IntLayer.t.faithWarning
         : IntLayer.t.faithHallucinated;
 
+  const domainBannerHtml = plan.domain_notice
+    ? `<div class="domain-warn-banner">${escapeHtml(plan.domain_notice)}</div>`
+    : "";
+
   const summaryHtml = `
+    ${domainBannerHtml}
     <div class="plan-summary-card">
       <div>${escapeHtml(plan.summary)}</div>
       <div class="plan-kpis">
@@ -5676,16 +6176,7 @@ function renderRenovationPlan(plan: RenovationPlanData | null): void {
   out.querySelectorAll<HTMLButtonElement>("[data-fitout-del]").forEach((delBtn) => {
     delBtn.addEventListener("click", () => {
       const id = delBtn.dataset.fitoutDel;
-      if (!id) return;
-      fitoutModules = fitoutModules.filter((m) => m.id !== id);
-      persistFitoutsForCurrentAsset();
-      if (currentRenovationPlan) {
-        if (currentRenovationPlan) {
-      currentRenovationPlan.fitouts = fitoutModules.slice();
-    }
-        renderRenovationPlan(currentRenovationPlan);
-      }
-      refreshLayout2DOverlay();
+      if (id) removeFitoutModule(id);
     });
   });
   out.querySelectorAll<HTMLButtonElement>("[data-plan-pin]").forEach((pinBtn) => {
@@ -6008,6 +6499,7 @@ function setLanguage(lang: Language): void {
   updateBppLabel();
   setMeasureHint(false);
   renderMeasureList(getMeasurements());
+  renderFitoutList();
   renderPinList(getPinNotes());
   renderAutoPinStatus();
   renderPlanExportStatus();
@@ -6189,7 +6681,20 @@ function renderTelemetryResultsHTML(data: any): string {
   );
 
   // Primary renovation-facing summary: room areas + status
-  let html = `<div class="telemetry-grid">`;
+  const boundsCheck = readRoomFloorBounds(document.getElementById("viewer-usd"));
+  const maxSpanM = boundsCheck
+    ? Math.max(boundsCheck.maxX - boundsCheck.minX, boundsCheck.maxZ - boundsCheck.minZ)
+    : 0;
+  const assetLow = (currentAbsolutePath || "").toLowerCase();
+  const isSmallNonBuilding =
+    (maxSpanM > 0 && maxSpanM < 0.85) ||
+    (floorFromZones > 0 && floorFromZones < 0.75 && wallsFromZones < 1.0) ||
+    assetLow.includes("banana");
+
+  let html = isSmallNonBuilding
+    ? `<div class="domain-warn-banner" style="margin-bottom:8px;">${escapeHtml(IntLayer.t.domainSmallObjectWarn)}</div>`
+    : "";
+  html += `<div class="telemetry-grid">`;
   if (floorFromZones > 0) {
     html += `
       <div class="metric-card">

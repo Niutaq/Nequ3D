@@ -47,10 +47,17 @@ export type Measurement = {
   distance: number;
 };
 
+export type PinStatus = "todo" | "in_progress" | "done";
+export type PinPriority = "P1" | "P2" | "P3";
+
 export type PinNote = {
   id: number;
   text: string;
   kind: string;
+  details?: string;
+  status?: PinStatus;
+  priority?: PinPriority;
+  costPln?: number;
   position: MeasurePoint;
   /** ISO timestamp when the note was created (evidence trail). */
   createdAt?: string;
@@ -103,6 +110,7 @@ let pinNotes: PinNote[] = [];
 let pinSeq = 1;
 let onPinsChange: ((items: PinNote[]) => void) | null = null;
 let onPinSurfaceClick: ((point: MeasurePoint) => void) | null = null;
+let onPinInspect: ((note: PinNote) => void) | null = null;
 
 export function getPinNotes(): PinNote[] {
   return pinNotes.slice();
@@ -116,6 +124,39 @@ export function setPinSurfaceClickListener(
   fn: ((point: MeasurePoint) => void) | null,
 ): void {
   onPinSurfaceClick = fn;
+}
+
+export function setPinInspectListener(
+  fn: ((note: PinNote) => void) | null,
+): void {
+  onPinInspect = fn;
+}
+
+export function updatePinNote(
+  id: number,
+  patch: Partial<Omit<PinNote, "id" | "position">>,
+): PinNote | null {
+  let updated: PinNote | null = null;
+  pinNotes = pinNotes.map((p) => {
+    if (p.id !== id) return p;
+    updated = {
+      ...p,
+      ...patch,
+      text: (patch.text !== undefined ? patch.text.trim() : p.text) || p.text,
+    };
+    return updated;
+  });
+  if (!updated) return null;
+  if (boundViewer) {
+    boundViewer
+      .querySelectorAll(`.pin-hotspot[data-pin-id="${id}"]`)
+      .forEach((n) => n.remove());
+    renderPinHotspot(boundViewer, updated);
+    syncPinHotspotClipping();
+  }
+  onPinsChange?.(pinNotes);
+  if (heatmapEnabled) refreshDamageHeatmap();
+  return updated;
 }
 
 export function addPinNote(point: MeasurePoint, text: string, kind = "note"): PinNote {
@@ -163,10 +204,25 @@ export function loadPinNotes(notes: PinNote[]): void {
     if (!raw || !raw.position) continue;
     const id = Number(raw.id) || maxId + 1;
     if (id > maxId) maxId = id;
+    const rawStatus = String(raw.status || "");
+    const status: PinStatus | undefined =
+      rawStatus === "in_progress" || rawStatus === "done" || rawStatus === "todo"
+        ? rawStatus
+        : undefined;
+    const rawPrio = String(raw.priority || "").toUpperCase();
+    const priority: PinPriority | undefined =
+      rawPrio === "P1" || rawPrio === "P2" || rawPrio === "P3"
+        ? (rawPrio as PinPriority)
+        : undefined;
+    const costNum = Number(raw.costPln);
     const note: PinNote = {
       id,
       text: String(raw.text || "Note"),
       kind: String(raw.kind || "note"),
+      details: typeof raw.details === "string" && raw.details.trim() ? raw.details.trim() : undefined,
+      status,
+      priority,
+      costPln: Number.isFinite(costNum) && costNum > 0 ? costNum : undefined,
       position: raw.position,
       createdAt:
         typeof raw.createdAt === "string" && raw.createdAt
@@ -257,15 +313,25 @@ function rotateMeasurePoint90(p: MeasurePoint, axis: ViewerRotAxis): MeasurePoin
 function renderPinHotspot(viewer: ModelViewerEl, note: PinNote): void {
   const el = document.createElement("button");
   el.type = "button";
-  el.className = "pin-hotspot";
+  const kindCls = `kind-${String(note.kind || "note").toLowerCase()}`;
+  const statusCls = note.status ? `status-${note.status}` : "";
+  el.className = ["pin-hotspot", kindCls, statusCls].filter(Boolean).join(" ");
   el.dataset.pinId = String(note.id);
   el.slot = `hotspot-p${note.id}`;
   el.dataset.position = `${note.position.x}m ${note.position.y}m ${note.position.z}m`;
   el.dataset.normal = `${note.position.nx}m ${note.position.ny}m ${note.position.nz}m`;
-  el.title = note.text;
+  el.title = note.details ? `${note.text} — ${note.details}` : note.text;
+  const check = note.status === "done" ? "✓ " : "";
   el.innerHTML = `<span class="pin-badge">P${note.id}</span><span class="pin-label"></span>`;
   const lbl = el.querySelector<HTMLSpanElement>(".pin-label");
-  if (lbl) lbl.textContent = note.text;
+  if (lbl) lbl.textContent = `${check}${note.text}`;
+  el.addEventListener("click", (ev) => {
+    if (toolMode !== "orbit") return;
+    ev.stopPropagation();
+    const latest = pinNotes.find((p) => p.id === note.id) || note;
+    focusPinNote(latest.id);
+    onPinInspect?.(latest);
+  });
   viewer.appendChild(el);
 }
 
@@ -336,12 +402,18 @@ export function bindViewerTools(viewer: ModelViewerEl | null): void {
     );
     boundViewer.addEventListener("click", clickHandler as EventListener);
   }
+  if (boundViewer) {
+    boundViewer.dataset.toolActive = toolMode === "orbit" ? "false" : "true";
+  }
   applyCameraControls();
   if (sectionEnabled) applySectionPlane();
 }
 
 export function setToolMode(mode: ToolMode): void {
   toolMode = mode;
+  if (boundViewer) {
+    boundViewer.dataset.toolActive = mode === "orbit" ? "false" : "true";
+  }
   if (mode !== "measure") {
     pendingPoint = null;
     onPendingChange?.(false);

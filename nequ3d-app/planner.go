@@ -19,11 +19,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// PlannerPin mirrors a 3D pin note passed from the frontend.
+// PlannerPin mirrors a 3D pin note passed from the frontend (including Pin Inspector fields).
 type PlannerPin struct {
 	ID        int        `json:"id"`
 	Text      string     `json:"text"`
-	Kind      string     `json:"kind"` // "note" | "repair" | "replace"
+	Kind      string     `json:"kind"`               // "note" | "repair" | "replace"
+	Details   string     `json:"details,omitempty"`  // guidelines, dimensions, materials
+	Status    string     `json:"status,omitempty"`   // "todo" | "in_progress" | "done"
+	Priority  string     `json:"priority,omitempty"` // "P1" | "P2" | "P3"
+	CostPln   float64    `json:"costPln,omitempty"`
 	Point     [3]float64 `json:"point"`
 	CreatedAt string     `json:"createdAt,omitempty"`
 }
@@ -33,6 +37,10 @@ type rawPlannerPin struct {
 	ID        int             `json:"id"`
 	Text      string          `json:"text"`
 	Kind      string          `json:"kind"`
+	Details   string          `json:"details,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	Priority  string          `json:"priority,omitempty"`
+	CostPln   float64         `json:"costPln,omitempty"`
 	Point     json.RawMessage `json:"point"`
 	Position  json.RawMessage `json:"position"`
 	CreatedAt string          `json:"createdAt,omitempty"`
@@ -129,6 +137,8 @@ type RenovationPlanReport struct {
 	Stages            []RenovationStage `json:"stages"`
 	Fitouts           []FitoutProposal  `json:"fitouts,omitempty"`
 	Grounding         PlanGrounding     `json:"grounding"`
+	IgnoredPinIDs     []int             `json:"ignored_pin_ids,omitempty"`
+	DomainNotice      string            `json:"domain_notice,omitempty"`
 	MarkdownPath      string            `json:"markdown_path,omitempty"`
 	HTMLPath          string            `json:"html_path,omitempty"`
 	ReportSHA256      string            `json:"report_sha256,omitempty"`
@@ -199,10 +209,22 @@ func parsePlannerPins(raw json.RawMessage) []PlannerPin {
 		if kind == "" {
 			kind = "note"
 		}
+		status := strings.ToLower(strings.TrimSpace(it.Status))
+		if status != "in_progress" && status != "done" {
+			status = "todo"
+		}
+		prio := strings.ToUpper(strings.TrimSpace(it.Priority))
+		if prio != "P1" && prio != "P2" && prio != "P3" {
+			prio = ""
+		}
 		out = append(out, PlannerPin{
 			ID:        it.ID,
 			Text:      strings.TrimSpace(it.Text),
 			Kind:      kind,
+			Details:   strings.TrimSpace(it.Details),
+			Status:    status,
+			Priority:  prio,
+			CostPln:   math.Max(0, it.CostPln),
 			Point:     pt,
 			CreatedAt: it.CreatedAt,
 		})
@@ -312,7 +334,8 @@ func buildDeterministicStages(pins []PlannerPin, boq RenovationBoQReport, scope 
 			prio := "P3"
 			hours := 3.0 * scopeFactor
 			kind := p.Kind
-			if p.Kind == "replace" || containsAnyWord(strings.ToLower(p.Text), criticalDefectKeywords...) {
+			combinedText := strings.ToLower(p.Text + " " + p.Details)
+			if p.Kind == "replace" || containsAnyWord(combinedText, criticalDefectKeywords...) {
 				prio = "P1"
 				hours = 6.0 * scopeFactor
 			} else if p.Kind == "repair" {
@@ -322,9 +345,16 @@ func buildDeterministicStages(pins []PlannerPin, boq RenovationBoQReport, scope 
 				kind = "fitout"
 				hours = 2.5 * scopeFactor
 			}
+			if p.Priority == "P1" || p.Priority == "P2" || p.Priority == "P3" {
+				prio = p.Priority
+			}
 
 			cleanText := strings.TrimSpace(strings.TrimPrefix(p.Text, "[AI]"))
 			taskTitle := cleanText
+			if p.Status == "done" {
+				hours = 0
+				taskTitle = ternaryStr(isPl, "[GOTOWE] ", "[DONE] ") + cleanText
+			}
 			var action string
 			if isPl {
 				switch kind {
@@ -348,6 +378,12 @@ func buildDeterministicStages(pins []PlannerPin, boq RenovationBoQReport, scope 
 				default:
 					action = fmt.Sprintf("Inspect and execute scope from note P%d (%s).", p.ID, cleanText)
 				}
+			}
+			if p.Details != "" && IsBuildingRelevantPinText(p.Text, p.Details) {
+				action += " " + p.Details
+			}
+			if p.CostPln > 0 {
+				action += fmt.Sprintf(" (%.0f PLN)", p.CostPln)
 			}
 
 			tasks = append(tasks, RenovationTask{
@@ -442,7 +478,23 @@ func refinePlanWithOllama(
 
 	pinLines := make([]string, 0, len(pins))
 	for _, p := range pins {
-		pinLines = append(pinLines, fmt.Sprintf("- P%d [%s]: %s", p.ID, p.Kind, p.Text))
+		meta := p.Kind
+		if p.Priority != "" {
+			meta += ", " + p.Priority
+		}
+		if p.Status == "done" {
+			meta += ", done"
+		} else if p.Status == "in_progress" {
+			meta += ", in_progress"
+		}
+		line := fmt.Sprintf("- P%d [%s]: %s", p.ID, meta, p.Text)
+		if p.Details != "" {
+			line += " — " + p.Details
+		}
+		if p.CostPln > 0 {
+			line += fmt.Sprintf(" (est. %.0f PLN)", p.CostPln)
+		}
+		pinLines = append(pinLines, line)
 	}
 	stageKeys := make([]string, 0, len(baseStages))
 	for _, st := range baseStages {
@@ -861,7 +913,8 @@ func (a *App) GenerateRenovationPlan(payloadJSON string) (string, error) {
 
 	isPl := strings.EqualFold(strings.TrimSpace(req.Language), "pl") || strings.EqualFold(strings.TrimSpace(req.Language), "Polish")
 	scope := normalizePlanScope(req.Scope)
-	pins := parsePlannerPins(req.Annotations)
+	allPins := parsePlannerPins(req.Annotations)
+	pins, ignoredPinIDs := FilterBuildingPins(allPins)
 
 	assetName := strings.TrimSpace(req.AssetName)
 	if assetName == "" && strings.TrimSpace(req.AssetPath) != "" {
@@ -884,6 +937,35 @@ func (a *App) GenerateRenovationPlan(payloadJSON string) (string, error) {
 		Telemetry:        req.Telemetry,
 	})
 
+	if envWarn := EvaluateBuildingEnvelopeWarning(boq.TotalFloorAreaM2, boq.TotalWallAreaM2, req.RoomExtents, assetName, isPl); envWarn != "" {
+		return "", fmt.Errorf("%s", envWarn)
+	}
+
+	var notices []string
+	if ok, reason := ValidateBuildingPrompt(req.Notes, isPl); !ok {
+		if len(pins) == 0 && boq.TotalFloorAreaM2 <= 0 {
+			return "", fmt.Errorf("%s", reason)
+		}
+		req.Notes = ""
+		notices = append(notices, reason)
+	}
+	if len(ignoredPinIDs) > 0 {
+		parts := make([]string, 0, len(ignoredPinIDs))
+		for _, id := range ignoredPinIDs {
+			parts = append(parts, fmt.Sprintf("P%d", id))
+		}
+		if isPl {
+			notices = append(notices, fmt.Sprintf("Pominięto niebudowlane notatki: %s.", strings.Join(parts, ", ")))
+		} else {
+			notices = append(notices, fmt.Sprintf("Ignored non-building notes: %s.", strings.Join(parts, ", ")))
+		}
+	}
+
+	pinExtraCost := 0.0
+	for _, p := range pins {
+		pinExtraCost += p.CostPln
+	}
+
 	baseStages := buildDeterministicStages(pins, boq, scope, isPl)
 	llmCtx, cancel := context.WithTimeout(ctx, 95*time.Second)
 	defer cancel()
@@ -904,11 +986,13 @@ func (a *App) GenerateRenovationPlan(payloadJSON string) (string, error) {
 		FloorAreaM2:       boq.TotalFloorAreaM2,
 		WallAreaM2:        boq.TotalWallAreaM2,
 		CeilingAreaM2:     boq.TotalCeilingAreaM2,
-		EstimatedTotalPln: boq.EstimatedTotalPln,
+		EstimatedTotalPln: boq.EstimatedTotalPln + pinExtraCost,
 		Currency:          "PLN",
 		Stages:            validatedStages,
 		Fitouts:           fitouts,
 		Grounding:         grounding,
+		IgnoredPinIDs:     ignoredPinIDs,
+		DomainNotice:      strings.Join(notices, " "),
 	}
 	if strings.TrimSpace(report.Summary) == "" {
 		report.Summary = buildFallbackPlanSummary(report, isPl)

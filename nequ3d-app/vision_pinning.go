@@ -402,6 +402,9 @@ func (a *App) DetectViewObjectsWithVision(imageBase64 string, prompt string, mod
 
 	isPL := strings.EqualFold(strings.TrimSpace(lang), "pl")
 	focus := strings.TrimSpace(prompt)
+	if ok, reason := ValidateBuildingPrompt(focus, isPL); !ok {
+		return "", fmt.Errorf("%s", reason)
+	}
 	var userPrompt string
 	if isPL {
 		if focus != "" {
@@ -491,13 +494,17 @@ func (a *App) DetectViewObjectsWithVision(imageBase64 string, prompt string, mod
 		rawContent = strings.TrimSpace(chatResp.Response)
 	}
 
-	detections := parseVisionDetections(rawContent)
+	detections, dropped := FilterVisionDetectionsByDomain(parseVisionDetections(rawContent))
 	res := VisionDetectionResult{
 		Model:      chosenModel,
 		Detections: detections,
 	}
 	if len(detections) == 0 {
-		res.Message = "no 2D boxes parsed from model output"
+		if dropped > 0 {
+			res.Message = ternaryStr(isPL, "Pominięto obiekty spoza domeny budowlanej.", "Ignored non-building detections.")
+		} else {
+			res.Message = "no 2D boxes parsed from model output"
+		}
 	}
 
 	span.SetAttributes(attribute.Int("nequ3d.vision.detections", len(detections)))

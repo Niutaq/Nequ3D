@@ -1,5 +1,6 @@
 /** Lazy Gaussian splat viewer & deterministic anisotropic 2DGS surfel converter for 3DGS / Hybrid tabs. */
 import { $scene } from "@google/model-viewer/lib/model-viewer-base.js";
+import * as gsplatModule from "gsplat";
 import {
   Color,
   Matrix4,
@@ -720,13 +721,7 @@ export async function mountSplatViewer(
     host.innerHTML = `<div class="measure-hint" style="padding:16px; display:flex; align-items:center; justify-content:center; height:100%;">Loading 3DGS…</div>`;
   }
 
-  let mod: any;
-  try {
-    mod = await import("gsplat");
-  } catch (e) {
-    host.innerHTML = `<div class="measure-hint" style="padding:16px;">gsplat unavailable: ${String(e)}</div>`;
-    return;
-  }
+  const mod: any = gsplatModule;
 
   const Scene = mod.Scene ?? mod.default?.Scene;
   const Renderer = mod.WebGLRenderer ?? mod.default?.WebGLRenderer;

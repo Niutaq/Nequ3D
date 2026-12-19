@@ -62,8 +62,19 @@ func (a *App) RunRenovationAgent(requestJSON string) (string, error) {
 		req.Steps = "150"
 	}
 	hasLocatePrompt := strings.TrimSpace(req.LocatePrompt) != ""
-	if !hasLocatePrompt {
+	isPlReq := strings.EqualFold(strings.TrimSpace(req.Language), "pl") || strings.EqualFold(strings.TrimSpace(req.Language), "Polish")
+	if ok, reason := ValidateBuildingPrompt(req.Goal, isPlReq); !ok {
+		return "", fmt.Errorf("%s", reason)
+	}
+	if hasLocatePrompt {
+		if ok, reason := ValidateBuildingPrompt(req.LocatePrompt, isPlReq); !ok {
+			return "", fmt.Errorf("%s", reason)
+		}
+	} else {
 		req.LocatePrompt = "damaged wall, crack, moisture stain, window, door"
+	}
+	if envWarn := EvaluateBuildingEnvelopeWarning(0, 0, nil, req.AssetPath, isPlReq); envWarn != "" {
+		return "", fmt.Errorf("%s", envWarn)
 	}
 
 	emit := func(step agentStep) {

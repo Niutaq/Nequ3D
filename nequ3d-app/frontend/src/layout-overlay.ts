@@ -92,7 +92,8 @@ export function renderLayout2DOverlay(
   viewer: HTMLElement | null,
   modules: FitoutModule[],
   draftRect: { x1: number; z1: number; x2: number; z2: number } | null,
-  labels: { ok: string; tight: string; draftLabel: string },
+  labels: { ok: string; tight: string; draftLabel: string; deleteTitle?: string },
+  onRemove?: (id: string) => void,
 ): void {
   while (svg.firstChild) svg.removeChild(svg.firstChild);
   if (!viewer) return;
@@ -256,6 +257,7 @@ export function renderLayout2DOverlay(
     labelText: string,
     clearance: "ok" | "tight",
     isDraft = false,
+    modId?: string,
   ) => {
     const c1 = projectLocalPointToViewport(viewer, cx - wM / 2, planeY, cz - dM / 2);
     const c2 = projectLocalPointToViewport(viewer, cx + wM / 2, planeY, cz - dM / 2);
@@ -275,33 +277,46 @@ export function renderLayout2DOverlay(
         : "rgba(20, 184, 166, 0.22)";
 
     const pts = `${c1.x.toFixed(1)},${c1.y.toFixed(1)} ${c2.x.toFixed(1)},${c2.y.toFixed(1)} ${c3.x.toFixed(1)},${c3.y.toFixed(1)} ${c4.x.toFixed(1)},${c4.y.toFixed(1)}`;
-    svg.appendChild(
-      svgEl("polygon", {
-        points: pts,
-        fill,
-        stroke,
-        "stroke-width": isDraft ? "2" : "2.2",
-        "stroke-dasharray": isDraft ? "5,3" : "none",
-      }),
-    );
+    const poly = svgEl("polygon", {
+      points: pts,
+      fill,
+      stroke,
+      "stroke-width": isDraft ? "2" : "2.2",
+      "stroke-dasharray": isDraft ? "5,3" : "none",
+    });
+    svg.appendChild(poly);
 
     const midX = (c1.x + c2.x + c3.x + c4.x) / 4;
     const midY = (c1.y + c2.y + c3.y + c4.y) / 4;
 
+    const canDelete = !isDraft && Boolean(modId && onRemove);
+    const tagW = canDelete ? 164 : 144;
+    const tagLeft = midX - tagW / 2;
+    const textCenterX = canDelete ? midX - 9 : midX;
+
+    const tagGroup = svgEl("g", canDelete ? { class: "fitout-tag-group" } : {});
+    if (canDelete && modId && onRemove) {
+      tagGroup.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onRemove(modId);
+      });
+    }
+
     const tagBg = svgEl("rect", {
-      x: (midX - 72).toFixed(1),
+      x: tagLeft.toFixed(1),
       y: (midY - 17).toFixed(1),
-      width: "144",
+      width: String(tagW),
       height: "34",
       rx: "6",
-      fill: "rgba(11, 15, 23, 0.88)",
+      fill: "rgba(11, 15, 23, 0.90)",
       stroke,
       "stroke-width": "1.2",
     });
-    svg.appendChild(tagBg);
+    tagGroup.appendChild(tagBg);
 
     const t1 = svgEl("text", {
-      x: midX.toFixed(1),
+      x: textCenterX.toFixed(1),
       y: (midY - 3).toFixed(1),
       fill: "#f8fafc",
       "font-size": "11",
@@ -310,10 +325,10 @@ export function renderLayout2DOverlay(
       "text-anchor": "middle",
     });
     t1.textContent = labelText.length > 20 ? `${labelText.slice(0, 19)}…` : labelText;
-    svg.appendChild(t1);
+    tagGroup.appendChild(t1);
 
     const t2 = svgEl("text", {
-      x: midX.toFixed(1),
+      x: textCenterX.toFixed(1),
       y: (midY + 11).toFixed(1),
       fill: clearance === "tight" ? "#fbbf24" : "#5eead4",
       "font-size": "10",
@@ -323,13 +338,59 @@ export function renderLayout2DOverlay(
     });
     const statusTxt = isDraft ? "" : ` · ${clearance === "tight" ? labels.tight : labels.ok}`;
     t2.textContent = `${wM.toFixed(2)}×${dM.toFixed(2)}m${statusTxt}`;
-    svg.appendChild(t2);
+    tagGroup.appendChild(t2);
+
+    if (canDelete && modId && onRemove) {
+      const delCx = tagLeft + tagW - 13;
+      const delCy = midY;
+      const delGroup = svgEl("g", {
+        class: "fitout-del-hit",
+        role: "button",
+      });
+      if (labels.deleteTitle) {
+        const titleEl = svgEl("title", {});
+        titleEl.textContent = labels.deleteTitle;
+        delGroup.appendChild(titleEl);
+      }
+      delGroup.appendChild(
+        svgEl("circle", {
+          cx: delCx.toFixed(1),
+          cy: delCy.toFixed(1),
+          r: "8.5",
+          fill: "rgba(239, 68, 68, 0.2)",
+          stroke: "rgba(248, 113, 113, 0.7)",
+          "stroke-width": "1",
+        }),
+      );
+      const xTxt = svgEl("text", {
+        x: delCx.toFixed(1),
+        y: (delCy + 3.8).toFixed(1),
+        fill: "#fca5a5",
+        "font-size": "12.5",
+        "font-family": "system-ui, sans-serif",
+        "font-weight": "700",
+        "text-anchor": "middle",
+      });
+      xTxt.textContent = "×";
+      delGroup.appendChild(xTxt);
+      delGroup.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      delGroup.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onRemove(modId);
+      });
+      tagGroup.appendChild(delGroup);
+    }
+    svg.appendChild(tagGroup);
   };
 
   for (const mod of modules) {
     const clr = evaluateFitoutClearance(mod, bounds, modules);
     mod.clearance = clr;
-    drawModuleRect(mod.center_x, mod.center_z, mod.width_m, mod.depth_m, mod.label, clr, false);
+    drawModuleRect(mod.center_x, mod.center_z, mod.width_m, mod.depth_m, mod.label, clr, false, mod.id);
   }
 
   if (draftRect) {
@@ -359,13 +420,19 @@ export function bindFitoutDrawGesture(
   let startPt: { x: number; z: number } | null = null;
   let currentPt: { x: number; z: number } | null = null;
 
+  const clampToBounds = (pt: { x: number; z: number }, bounds: RoomFloorBounds) => ({
+    x: Math.min(bounds.maxX, Math.max(bounds.minX, pt.x)),
+    z: Math.min(bounds.maxZ, Math.max(bounds.minZ, pt.z)),
+  });
+
   svg.addEventListener("pointerdown", (e: PointerEvent) => {
     if (!isEnabled() || e.button !== 0) return;
     const viewer = getViewer();
     const bounds = readRoomFloorBounds(viewer);
     if (!viewer || !bounds) return;
-    const hit = unprojectViewportToHorizontalPlane(viewer, e.clientX, e.clientY, bounds.midY);
-    if (!hit) return;
+    const rawHit = unprojectViewportToHorizontalPlane(viewer, e.clientX, e.clientY, bounds.midY);
+    if (!rawHit) return;
+    const hit = clampToBounds(rawHit, bounds);
     e.preventDefault();
     svg.setPointerCapture(e.pointerId);
     startPt = hit;
@@ -378,8 +445,9 @@ export function bindFitoutDrawGesture(
     const viewer = getViewer();
     const bounds = readRoomFloorBounds(viewer);
     if (!viewer || !bounds) return;
-    const hit = unprojectViewportToHorizontalPlane(viewer, e.clientX, e.clientY, bounds.midY);
-    if (!hit) return;
+    const rawHit = unprojectViewportToHorizontalPlane(viewer, e.clientX, e.clientY, bounds.midY);
+    if (!rawHit) return;
+    const hit = clampToBounds(rawHit, bounds);
     currentPt = hit;
     onDraftChange({ x1: startPt.x, z1: startPt.z, x2: hit.x, z2: hit.z });
   });
@@ -434,6 +502,7 @@ export async function compositeImageWithLayoutSVG(
       ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
 
       const clone = svg.cloneNode(true) as SVGSVGElement;
+      clone.querySelectorAll(".fitout-del-hit").forEach((n) => n.remove());
       clone.setAttribute("xmlns", SVG_NS);
       clone.setAttribute("width", String(canvas.width));
       clone.setAttribute("height", String(canvas.height));
