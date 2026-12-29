@@ -3,8 +3,10 @@ kind: Application
 metadata:
   name: minio
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
 spec:
-  project: default
+  project: nequ3d-platform
   source:
     repoURL: 'https://charts.min.io/'
     chart: minio

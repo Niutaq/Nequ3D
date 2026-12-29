@@ -60,11 +60,14 @@ type AdvicePayload struct {
 }
 
 type SystemStats struct {
-	Time      string  `json:"time"`
-	GPU       float64 `json:"gpu"`
-	VRAM      float64 `json:"vram"`
-	Available bool    `json:"available"`
-	Message   string  `json:"message,omitempty"`
+	Time        string  `json:"time"`
+	GPU         float64 `json:"gpu"`
+	VRAM        float64 `json:"vram"`
+	VRAMUsedMB  float64 `json:"vram_used_mb"`
+	VRAMTotalMB float64 `json:"vram_total_mb"`
+	Phase       string  `json:"phase,omitempty"`
+	Available   bool    `json:"available"`
+	Message     string  `json:"message,omitempty"`
 }
 
 // NewApp creates a new instance of the App
@@ -481,26 +484,29 @@ func trimForError(body []byte) string {
 
 func startGPUStatsTicker(app *application.App) {
 	go func() {
-		var lastGPU, lastVRAM float64 = -1, -1
+		var lastGPU, lastVRAM, lastUsedMB float64 = -1, -1, -1
 		var lastAvailable = true
 		var lastEmit time.Time
 
 		maybeEmit := func(s SystemStats) {
-			gpuChanged := mathAbs(s.GPU-lastGPU) >= 0.2 || mathAbs(s.VRAM-lastVRAM) >= 0.2 || s.Available != lastAvailable
-			if !gpuChanged && time.Since(lastEmit) < 10*time.Second {
+			gpuChanged := mathAbs(s.GPU-lastGPU) >= 0.1 ||
+				mathAbs(s.VRAM-lastVRAM) >= 0.1 ||
+				mathAbs(s.VRAMUsedMB-lastUsedMB) >= 8 ||
+				s.Available != lastAvailable
+			if !gpuChanged && time.Since(lastEmit) < 2500*time.Millisecond {
 				return
 			}
-			lastGPU, lastVRAM, lastAvailable = s.GPU, s.VRAM, s.Available
+			lastGPU, lastVRAM, lastUsedMB, lastAvailable = s.GPU, s.VRAM, s.VRAMUsedMB, s.Available
 			lastEmit = time.Now()
 			app.Event.Emit("sysStats", s)
 		}
 
-		// Try persistent single-process nvidia-smi stream (-lms 2500) to avoid spawning OS processes every second.
+		// Persistent single-process nvidia-smi stream (-lms 1000) so live VRAM timeline stays responsive without process-spawn overhead.
 		cmd := exec.Command(
 			"nvidia-smi",
 			"--query-gpu=utilization.gpu,memory.used,memory.total",
 			"--format=csv,noheader,nounits",
-			"-lms", "2500",
+			"-lms", "1000",
 		)
 		configureBackgroundCommand(cmd)
 		stdout, err := cmd.StdoutPipe()
@@ -545,6 +551,8 @@ func parseNVIDIACSVLine(line string) SystemStats {
 	}
 	stats.GPU = gpuUtil
 	stats.VRAM = (memUsed / memTotal) * 100
+	stats.VRAMUsedMB = memUsed
+	stats.VRAMTotalMB = memTotal
 	stats.Available = true
 	return stats
 }
@@ -588,6 +596,8 @@ func queryNVIDIAStats() SystemStats {
 
 	stats.GPU = gpuUtil
 	stats.VRAM = (memUsed / memTotal) * 100
+	stats.VRAMUsedMB = memUsed
+	stats.VRAMTotalMB = memTotal
 	stats.Available = true
 	return stats
 }
@@ -660,6 +670,27 @@ func (a *App) ProcessModel(absolutePath string, bpp string, steps string) (strin
 	defer rootSpan.End()
 	traceID := rootSpan.SpanContext().TraceID().String()
 	edgeTimings := map[string]float64{}
+
+	// Active VRAM Governor: reclaim GPU memory held by idle Ollama models before RTX NTC CUDA starts.
+	tGov := time.Now()
+	govSpanCtx, govSpan := edgeTracer().Start(rootCtx, "nequ3d.edge.vram_governor")
+	govCtx, govCancel := context.WithTimeout(govSpanCtx, 4*time.Second)
+	govAction, _ := evictResidentOllamaModels(govCtx, "pre_ntc_pipeline")
+	govCancel()
+	govSpan.SetAttributes(
+		attribute.Float64("nequ3d.vram.freed_mb", govAction.FreedMB),
+		attribute.Int("nequ3d.vram.evicted_count", len(govAction.EvictedModels)),
+	)
+	govSpan.End()
+	edgeTimings["vram_governor_ms"] = float64(time.Since(tGov).Microseconds()) / 1000.0
+
+	vramProfiler := startVRAMRunProfiler(govAction, "s3_upload")
+	var vramStopped bool
+	defer func() {
+		if !vramStopped {
+			_ = vramProfiler.Stop()
+		}
+	}()
 
 	// Connect to Python gRPC server (exposed via task run-core on port 50051)
 	conn, err := grpc.NewClient(coreAddress(),
@@ -780,6 +811,7 @@ func (a *App) ProcessModel(absolutePath string, bpp string, steps string) (strin
 	ctx, cancel := context.WithTimeout(injectTraceMetadata(rpcSpanCtx), 15*time.Minute)
 	defer cancel()
 
+	vramProfiler.SetPhase("usd_unpack")
 	stream, err := client.ProcessModel(ctx, req)
 	if err != nil {
 		rpcSpan.RecordError(err)
@@ -805,6 +837,9 @@ func (a *App) ProcessModel(absolutePath string, bpp string, steps string) (strin
 		switch update.UpdateType {
 		case "info":
 			fmt.Println("[gRPC Stream]", update.Message)
+			if ph := inferPipelinePhaseFromLog(update.Message); ph != "" {
+				vramProfiler.SetPhase(ph)
+			}
 			application.Get().Event.Emit("pipelineLog", update.Message)
 		case "error":
 			rpcSpan.End()
@@ -846,8 +881,12 @@ func (a *App) ProcessModel(absolutePath string, bpp string, steps string) (strin
 		return "", fmt.Errorf("pipeline executed successfully but returned no JSON telemetry")
 	}
 
+	vramStopped = true
+	vramProfile := vramProfiler.Stop()
+
 	edgeTimings["total_ms"] = float64(time.Since(tStart).Microseconds()) / 1000.0
 	jsonResult = enrichTelemetryWithTrace(jsonResult, traceID, edgeTimings)
+	jsonResult = enrichTelemetryWithVRAMProfile(jsonResult, vramProfile)
 	jsonResult = enrichTelemetryWithProvenance(rootCtx, jsonResult, traceID)
 	rootSpan.SetStatus(codes.Ok, "completed")
 

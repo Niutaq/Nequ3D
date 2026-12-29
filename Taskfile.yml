@@ -73,6 +73,11 @@ tasks:
     cmds:
       - kubectl port-forward svc/minio 9000:9000 -n minio
 
+  gitops-bootstrap:
+    desc: Bootstraps the full Nequ3D platform declaratively via ArgoCD App-of-Apps + AppProject
+    cmds:
+      - kubectl apply -f gitops/bootstrap.yaml
+
   gitops-apply:
     desc: Deploys the Nequ3D Core application via ArgoCD (GitOps)
     cmds:

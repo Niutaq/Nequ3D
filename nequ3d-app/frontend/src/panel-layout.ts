@@ -2,7 +2,7 @@
 // Panel reorder (DnD stacks) + floating viewport overlays (drag + persist).
 
 const DND_STORAGE_PREFIX = "nequ3d.dnd.";
-const FLOAT_STORAGE_PREFIX = "nequ3d.float.";
+const FLOAT_STORAGE_PREFIX = "nequ3d.float.v2.";
 
 export type PanelLayoutI18n = {
   dndHandle: string;
@@ -89,9 +89,30 @@ function restoreDndOrder(stack: HTMLElement, stackId: string): void {
 
 type FloatPos = { left: number; top: number };
 
+function getContainingRect(panel: HTMLElement): {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+} {
+  const parent = panel.offsetParent as HTMLElement | null;
+  if (parent) {
+    const r = parent.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+  }
+  return {
+    left: 0,
+    top: 0,
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+}
+
 /**
  * Make an overlay panel movable by dragging `[data-float-handle]`.
- * Position is clamped to the viewport and restored from localStorage.
+ * Coordinates are relative to `panel.offsetParent` so grabbing never shifts by side-panel width.
  */
 export function initFloatingPanel(
   panel: HTMLElement,
@@ -143,15 +164,18 @@ export function initFloatingPanel(
     dragging = true;
     handle.classList.add("float-dragging");
     const rect = panel.getBoundingClientRect();
-    // Switch from CSS right/top defaults to explicit left/top for dragging.
+    const container = getContainingRect(panel);
+    const localLeft = rect.left - container.left;
+    const localTop = rect.top - container.top;
+    // Switch from CSS right/bottom defaults to explicit offsetParent-relative left/top.
     panel.style.right = "auto";
     panel.style.bottom = "auto";
-    panel.style.left = `${rect.left}px`;
-    panel.style.top = `${rect.top}px`;
+    panel.style.left = `${localLeft}px`;
+    panel.style.top = `${localTop}px`;
     startX = e.clientX;
     startY = e.clientY;
-    originLeft = rect.left;
-    originTop = rect.top;
+    originLeft = localLeft;
+    originTop = localTop;
     handle.setPointerCapture(e.pointerId);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
@@ -161,8 +185,9 @@ export function initFloatingPanel(
 function applyFloatPos(panel: HTMLElement, left: number, top: number): void {
   const margin = 8;
   const rect = panel.getBoundingClientRect();
-  const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
-  const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
+  const container = getContainingRect(panel);
+  const maxLeft = Math.max(margin, container.width - rect.width - margin);
+  const maxTop = Math.max(margin, container.height - rect.height - margin);
   const clampedLeft = Math.min(Math.max(margin, left), maxLeft);
   const clampedTop = Math.min(Math.max(margin, top), maxTop);
   panel.style.left = `${clampedLeft}px`;

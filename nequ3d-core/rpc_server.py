@@ -6,13 +6,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from concurrent import futures
 
 import boto3
 import grpc
 import requests
-from prometheus_client import Gauge, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from pythonjsonlogger import jsonlogger
 from otel_setup import extract_parent_context, flush_otel, format_current_traceparent, init_core_tracer, start_span
 
@@ -34,12 +35,25 @@ formatter = jsonlogger.JsonFormatter("%(asctime)s %(levelname)s %(name)s %(messa
 logHandler.setFormatter(formatter)
 logger.addHandler(logHandler)
 
-# Initialize Prometheus Metrics
+# Initialize Prometheus Metrics (OpenMetrics SLIs + KEDA Scaler Gauge)
 ACTIVE_GRPC_REQUESTS = Gauge(
-    "nequ3d_active_requests_total", "Number of active gRPC requests being processed"
+    "nequ3d_active_requests_total", "Legacy alias for active gRPC requests"
+)
+ACTIVE_GRPC_REQUESTS_GAUGE = Gauge(
+    "nequ3d_active_grpc_requests", "Number of active gRPC requests being processed (KEDA trigger)"
 )
 PROCESSED_MODELS = Gauge(
     "nequ3d_processed_models_total", "Total number of models processed"
+)
+GRPC_REQUESTS_TOTAL = Counter(
+    "nequ3d_grpc_requests_total",
+    "Total gRPC ProcessModel executions partitioned by status",
+    ["status"],
+)
+GRPC_REQUEST_DURATION_SECONDS = Histogram(
+    "nequ3d_grpc_request_duration_seconds",
+    "End-to-end gRPC 3D processing latency in seconds",
+    buckets=(1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 300.0),
 )
 LAST_NTC_PSNR_DB = Gauge(
     "nequ3d_last_ntc_psnr_db", "Average PSNR (dB) of the latest NTC compression run"
@@ -87,6 +101,9 @@ def _grpc_parent_ctx(context):
 class NtcPipelineService(pipeline_pb2_grpc.NtcPipelineServiceServicer):
     def ProcessModel(self, request, context):
         ACTIVE_GRPC_REQUESTS.inc()
+        ACTIVE_GRPC_REQUESTS_GAUGE.inc()
+        t_rpc_start = time.perf_counter()
+        outcome = "error"
         span_stack = contextlib.ExitStack()
         try:
             span_stack.enter_context(
@@ -190,6 +207,7 @@ class NtcPipelineService(pipeline_pb2_grpc.NtcPipelineServiceServicer):
                     proxy_glb_s3_key=proxy_glb_s3_key,
                 )
                 PROCESSED_MODELS.inc()
+                outcome = "success"
             else:
                 logger.warning("No telemetry JSON in output")
                 yield pipeline_pb2.ProcessModelResponse(
@@ -201,9 +219,12 @@ class NtcPipelineService(pipeline_pb2_grpc.NtcPipelineServiceServicer):
             logger.error("Server error", extra={"error": str(e)})
             yield pipeline_pb2.ProcessModelResponse(update_type="error", message=str(e))
         finally:
+            GRPC_REQUESTS_TOTAL.labels(status=outcome).inc()
+            GRPC_REQUEST_DURATION_SECONDS.observe(max(0.0, time.perf_counter() - t_rpc_start))
             span_stack.close()
             flush_otel()
             ACTIVE_GRPC_REQUESTS.dec()
+            ACTIVE_GRPC_REQUESTS_GAUGE.dec()
 
     def LocateObjects(self, request, context):
         ACTIVE_GRPC_REQUESTS.inc()
@@ -264,9 +285,12 @@ class NtcPipelineService(pipeline_pb2_grpc.NtcPipelineServiceServicer):
             context.set_details(str(e))
             return pipeline_pb2.LocateResponse(message=str(e))
         finally:
+            GRPC_REQUESTS_TOTAL.labels(status=outcome).inc()
+            GRPC_REQUEST_DURATION_SECONDS.observe(max(0.0, time.perf_counter() - t_rpc_start))
             span_stack.close()
             flush_otel()
             ACTIVE_GRPC_REQUESTS.dec()
+            ACTIVE_GRPC_REQUESTS_GAUGE.dec()
 
 
 def serve():

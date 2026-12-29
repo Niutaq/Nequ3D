@@ -3,12 +3,14 @@ kind: Application
 metadata:
   name: nequ3d-core
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
 spec:
-  project: default
+  project: nequ3d-platform
   source:
     repoURL: 'https://github.com/Niutaq/Nequ3D.git'
     path: 'helm/nequ3d-core'
-    targetRevision: feature/cncf-infrastructure
+    targetRevision: develop
   destination:
     server: 'https://kubernetes.default.svc'
     namespace: default

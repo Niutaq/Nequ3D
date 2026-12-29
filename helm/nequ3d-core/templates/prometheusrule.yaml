@@ -1,0 +1,70 @@
+{{- if .Values.slo.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "nequ3d-core.fullname" . }}-slo-rules
+  labels:
+    app: {{ include "nequ3d-core.fullname" . }}
+    app.kubernetes.io/part-of: nequ3d
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: nequ3d.sli.recording
+      interval: 30s
+      rules:
+        - record: nequ3d:grpc_error_ratio:rate5m
+          expr: |
+            sum(rate(nequ3d_grpc_requests_total{status="error"}[5m]))
+            /
+            clamp_min(sum(rate(nequ3d_grpc_requests_total[5m])), 1e-9)
+        - record: nequ3d:grpc_error_ratio:rate1h
+          expr: |
+            sum(rate(nequ3d_grpc_requests_total{status="error"}[1h]))
+            /
+            clamp_min(sum(rate(nequ3d_grpc_requests_total[1h])), 1e-9)
+        - record: nequ3d:grpc_duration_seconds:p95_5m
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum(rate(nequ3d_grpc_request_duration_seconds_bucket[5m])) by (le)
+            )
+
+    - name: nequ3d.slo.alerts
+      rules:
+        # Google SRE Multi-Window Multi-Burn-Rate (14.4x burns 2% of 30d error budget in 1h)
+        - alert: Nequ3DSLOFastErrorBudgetBurn
+          expr: |
+            nequ3d:grpc_error_ratio:rate5m > ({{ .Values.slo.fastBurnFactor }} * (1 - {{ .Values.slo.availabilityTarget }}))
+            and
+            nequ3d:grpc_error_ratio:rate1h > ({{ .Values.slo.fastBurnFactor }} * (1 - {{ .Values.slo.availabilityTarget }}))
+          for: 2m
+          labels:
+            severity: critical
+            service: nequ3d-core
+            slo: availability
+          annotations:
+            summary: "Nequ3D Core burning 99% availability error budget at >14.4x rate"
+            description: "Both 5m and 1h gRPC error ratios exceed the fast burn threshold."
+
+        - alert: Nequ3DSLOLatencyP95Breach
+          expr: nequ3d:grpc_duration_seconds:p95_5m > {{ .Values.slo.latencyP95TargetSeconds }}
+          for: 10m
+          labels:
+            severity: warning
+            service: nequ3d-core
+            slo: latency
+          annotations:
+            summary: "Nequ3D Core 3D/NTC gRPC p95 latency above {{ .Values.slo.latencyP95TargetSeconds }}s"
+            description: "p95 processing latency exceeded {{ .Values.slo.latencyP95TargetSeconds }}s over the last 10m."
+
+        - alert: Nequ3DNTCQualityDegradation
+          expr: nequ3d_last_ntc_psnr_db > 0 and nequ3d_last_ntc_psnr_db < {{ .Values.slo.minPsnrDb }}
+          for: 5m
+          labels:
+            severity: warning
+            service: nequ3d-core
+            slo: neural-quality
+          annotations:
+            summary: "RTX Neural Texture Compression PSNR dropped below {{ .Values.slo.minPsnrDb }} dB"
+            description: "Latest reconstructed texture PSNR fell under the {{ .Values.slo.minPsnrDb }} dB guardrail."
+{{- end }}

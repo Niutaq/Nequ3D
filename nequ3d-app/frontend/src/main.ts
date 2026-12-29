@@ -4,6 +4,7 @@ import {
   ComputeTwinBoQ,
   DetectViewObjectsWithVision,
   EvaluateAdviceFaithfulness,
+  EvictIdleOllamaVRAM,
   ExportRenovationBrief,
   ExportRenovationReport,
   GenerateRenovationAdvice,
@@ -129,6 +130,9 @@ type SysStats = {
   time: string;
   gpu: number;
   vram: number;
+  vram_used_mb?: number;
+  vram_total_mb?: number;
+  phase?: string;
   available?: boolean;
   message?: string;
 };
@@ -507,6 +511,39 @@ style.textContent = `
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
   }
   .section-label { font-family: var(--font-mono); font-size: 0.78rem; font-weight: 700; color: var(--text-main); text-transform: uppercase; letter-spacing: 0.05em; border-left: 3px solid var(--accent-teal); padding-left: 10px; }
+  .section-label.is-collapsible {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+    transition: color 0.15s ease;
+  }
+  .section-label.is-collapsible:hover {
+    color: var(--accent-teal);
+  }
+  .section-label.is-collapsible::after {
+    content: "▾";
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    transition: transform 0.18s ease, color 0.15s ease;
+    flex-shrink: 0;
+  }
+  .section-collapsed .section-label.is-collapsible::after {
+    transform: rotate(-90deg);
+  }
+  .panel-section.section-collapsed,
+  .dnd-block.section-collapsed {
+    gap: 0;
+    padding-top: 11px;
+    padding-bottom: 11px;
+    flex: 0 0 auto !important;
+  }
+  .panel-section.section-collapsed > :not(.section-label):not(.section-header-row):not(.dnd-handle),
+  .dnd-block.section-collapsed > :not(.section-label):not(.section-header-row):not(.dnd-handle) {
+    display: none !important;
+  }
 
   .technical-select { background: var(--bg-panel); border: 1px solid var(--border-strong); color: var(--text-main); padding: 11px 14px; font-family: var(--font-mono); font-size: 0.86rem; width: 100%; outline: none; border-radius: 8px; }
   .technical-select:focus { border-color: var(--accent-teal); }
@@ -1282,6 +1319,91 @@ style.textContent = `
     animation: blurReveal 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .boq-hud[hidden] { display: none; }
+  .telemetry-item.clickable {
+    cursor: pointer;
+    padding: 3px 8px;
+    margin: -3px -8px;
+    border-radius: 8px;
+    transition: background 0.16s ease, box-shadow 0.16s ease;
+  }
+  .telemetry-item.clickable:hover,
+  .telemetry-item.clickable.active {
+    background: var(--accent-teal-dim);
+    box-shadow: inset 0 0 0 1px rgba(0, 210, 230, 0.35);
+  }
+  .vram-hud {
+    position: absolute;
+    left: 16px;
+    top: 62px;
+    z-index: 34;
+    background: var(--glass);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    width: 262px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.24);
+    color: var(--text-main);
+    user-select: none;
+    animation: blurReveal 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .vram-hud[hidden] { display: none; }
+  .vram-hud-close {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    line-height: 1;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+    transition: color 0.15s, border-color 0.15s, background 0.15s;
+  }
+  .vram-hud-close:hover {
+    color: var(--text-main);
+    border-color: var(--border-strong);
+    background: var(--bg-surface-hover);
+  }
+  .vram-hud-action {
+    width: 100%;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+  }
+  .vram-hud-action:hover:not(:disabled) {
+    border-color: var(--accent-solid);
+    background: var(--bg-surface-hover);
+    color: var(--accent-teal);
+  }
+  .vram-hud-action:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .vram-phase-pill {
+    font-family: var(--font-mono);
+    font-size: 0.6rem;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+    white-space: nowrap;
+  }
   .boq-formula-box {
     border-top: 1px solid rgba(148, 163, 184, 0.2);
     padding-top: 6px;
@@ -1376,6 +1498,7 @@ style.textContent = `
   .metric-value { font-size: 1.35rem; font-weight: 700; color: var(--text-main); letter-spacing: -0.02em; }
   .metric-value.highlight { color: var(--accent-teal); }
   .telemetry-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .telemetry-grid > .metric-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .chart-container { background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: var(--radius); padding: 14px; margin-top: 12px; display: flex; flex-direction: column; position: relative; }
   .chart-canvas-wrapper { position: relative; height: 160px; width: 100%; display: flex; justify-content: center; }
 
@@ -1569,35 +1692,16 @@ style.textContent = `
     filter: blur(12px);
     pointer-events: none;
   }
-  .intro-ring {
-    width: 84px;
-    height: 84px;
-    border-radius: 24px;
-    display: grid;
-    place-items: center;
-    background: radial-gradient(circle at 35% 30%, rgba(0, 210, 230, 0.24), rgba(0, 140, 168, 0.06));
-    border: 1px solid rgba(0, 210, 230, 0.42);
-    box-shadow: 0 0 42px rgba(0, 210, 230, 0.28), inset 0 0 22px rgba(0, 210, 230, 0.14);
-    animation: introPulse 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
   .intro-wordmark {
     font-family: var(--font-sans);
-    font-size: 2.3rem;
+    font-size: 2.75rem;
     font-weight: 800;
-    letter-spacing: -0.04em;
+    letter-spacing: -0.045em;
     color: #f8fafc;
-    text-shadow: 0 0 32px rgba(0, 210, 230, 0.35);
-    animation: blurReveal 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    text-shadow: 0 0 28px rgba(0, 210, 230, 0.24);
+    animation: introPulse 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
   .intro-wordmark span { color: #00d2e6; }
-  .intro-subtitle {
-    font-family: var(--font-mono);
-    font-size: 0.74rem;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: rgba(148, 163, 184, 0.9);
-    animation: blurReveal 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
   @keyframes introPulse {
     from { opacity: 0; transform: scale(0.84); filter: blur(8px); }
     to { opacity: 1; transform: scale(1); filter: blur(0); }
@@ -1864,8 +1968,28 @@ const Icons = {
     <path d="M26 32h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" opacity="0.5"/>
     <circle cx="48" cy="44" r="3.5" fill="var(--accent-teal)"/>
   </svg>`,
-  moon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20.2 14.8A8.3 8.3 0 0 1 9.2 3.8 8.5 8.5 0 1 0 20.2 14.8Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`,
-  sun: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  orbDark: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <defs>
+      <radialGradient id="nequOrbDark" cx="34%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#64748b"/>
+        <stop offset="48%" stop-color="#1e293b"/>
+        <stop offset="100%" stop-color="#020617"/>
+      </radialGradient>
+    </defs>
+    <circle cx="12" cy="12" r="8.2" fill="url(#nequOrbDark)" stroke="rgba(56, 189, 248, 0.55)" stroke-width="1.3"/>
+    <ellipse cx="9.3" cy="8.8" rx="2.4" ry="1.4" transform="rotate(-28 9.3 8.8)" fill="rgba(226, 232, 240, 0.28)"/>
+  </svg>`,
+  orbLight: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <defs>
+      <radialGradient id="nequOrbLight" cx="34%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#ffffff"/>
+        <stop offset="52%" stop-color="#e0f2fe"/>
+        <stop offset="100%" stop-color="#7dd3fc"/>
+      </radialGradient>
+    </defs>
+    <circle cx="12" cy="12" r="8.2" fill="url(#nequOrbLight)" stroke="rgba(2, 132, 199, 0.5)" stroke-width="1.3"/>
+    <ellipse cx="9.3" cy="8.8" rx="2.6" ry="1.5" transform="rotate(-28 9.3 8.8)" fill="rgba(255, 255, 255, 0.85)"/>
+  </svg>`,
   folder: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`,
   play: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m8 5 11 7-11 7V5Z" fill="currentColor"/></svg>`,
 };
@@ -1935,8 +2059,8 @@ function initUI(): void {
             <span id="gpu-text" class="telemetry-value">0.0%</span>
             <div class="sys-bar-bg"><div id="gpu-bar" class="sys-bar-fill"></div></div>
           </div>
-          <div class="telemetry-item">
-            <span class="telemetry-label" data-i18n="vramLoad"></span>
+          <div id="vram-telemetry-item" class="telemetry-item clickable" role="button" tabindex="0" data-i18n-title="vramClickHint">
+            <span class="telemetry-label"><span data-i18n="vramLoad"></span> <span style="color:var(--accent-teal);font-size:0.65rem;">▾</span></span>
             <span id="vram-text" class="telemetry-value">0.0%</span>
             <div class="sys-bar-bg"><div id="vram-bar" class="sys-bar-fill"></div></div>
           </div>
@@ -1960,7 +2084,7 @@ function initUI(): void {
             <button id="btn-size-md" class="view-tab" data-i18n-title="sizeMedium" data-i18n-aria="sizeMedium">A</button>
             <button id="btn-size-lg" class="view-tab" data-i18n-title="sizeLarge" data-i18n-aria="sizeLarge">A+</button>
           </div>
-          <button id="theme-toggle" class="technical-button" style="padding: 0; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 999px;" data-i18n-title="themeToggle">${Icons.moon}</button>
+          <button id="theme-toggle" class="technical-button" style="padding: 0; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 999px;" data-i18n-title="themeToggle">${Icons.orbDark}</button>
         </div>
       </header>
 
@@ -2009,8 +2133,8 @@ function initUI(): void {
             </div>
 
             <div class="panel-section">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                <span class="section-label" style="margin:0;" data-i18n="modelLabel"></span>
+              <div class="section-header-row" style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <span class="section-label" style="margin:0; flex:1;" data-i18n="modelLabel"></span>
                 <button type="button" id="btn-refresh-models" class="nav-reset-btn" title="Refresh Ollama models" style="padding:2px 7px; font-size:0.75rem;">↻</button>
               </div>
               <select id="llm-model" name="llm-model" class="technical-select">
@@ -2192,6 +2316,25 @@ function initUI(): void {
               </button>
             </div>
           </div>
+        </div>
+
+        <div id="vram-hud" class="vram-hud" hidden>
+          <div class="nav-hud-header float-handle" data-float-handle data-i18n-title="floatDrag">
+            <span class="nav-hud-title" style="color:var(--text-main);" data-i18n="vramHudTitle"></span>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <span id="vram-live-phase" class="vram-phase-pill">Idle</span>
+              <button type="button" id="btn-vram-hud-close" class="vram-hud-close" aria-label="Close">&times;</button>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;font-family:var(--font-mono);font-size:0.7rem;">
+            <span id="vram-live-mb" style="font-weight:700;color:var(--text-main);">-- / -- GB</span>
+            <span id="vram-live-peak" style="font-size:0.64rem;color:var(--text-muted);">Peak --</span>
+          </div>
+          <div style="height:88px;width:100%;position:relative;">
+            <canvas id="vramLiveChart"></canvas>
+          </div>
+          <button type="button" id="btn-vram-evict" class="vram-hud-action" data-i18n="vramEvictBtn"></button>
+          <div id="vram-evict-status" style="font-family:var(--font-mono);font-size:0.63rem;color:var(--text-muted);line-height:1.3;" hidden></div>
         </div>
 
         <div id="nav-hud" class="nav-hud" hidden>
@@ -2456,6 +2599,7 @@ function initUI(): void {
   initLeftPanelTabs();
   initRightPanelTabs();
   initHeatmapControls();
+  initCollapsibleSections();
   initPanelDragDrop();
   initFloatingOverlays();
   initResizablePanels();
@@ -2519,11 +2663,7 @@ function playStartupIntro(): void {
   const overlay = document.createElement("div");
   overlay.id = "nequ3d-intro";
   overlay.className = "intro-overlay";
-  overlay.innerHTML = `
-    <div class="intro-ring">${Icons.box}</div>
-    <div class="intro-wordmark">nequ<span>3D</span></div>
-    <div class="intro-subtitle">Spatial Twin &amp; Neural Texture Studio</div>
-  `;
+  overlay.innerHTML = `<div class="intro-wordmark">nequ<span>3D</span></div>`;
   document.body.appendChild(overlay);
 
   let dismissed = false;
@@ -2536,7 +2676,81 @@ function playStartupIntro(): void {
   };
 
   overlay.addEventListener("click", dismiss, { once: true });
-  window.setTimeout(dismiss, 620);
+  window.setTimeout(dismiss, 1600);
+}
+
+const COLLAPSED_SECTIONS_KEY = "nequ3d.collapsedSections";
+
+function initCollapsibleSections(): void {
+  let saved = new Set<string>();
+  try {
+    const raw = localStorage.getItem(COLLAPSED_SECTIONS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed)) {
+      saved = new Set(parsed.map((x) => String(x)));
+    }
+  } catch {
+    /* ignore */
+  }
+
+  const persist = () => {
+    try {
+      localStorage.setItem(
+        COLLAPSED_SECTIONS_KEY,
+        JSON.stringify(Array.from(saved)),
+      );
+    } catch {
+      /* ignore */
+    }
+  };
+
+  document
+    .querySelectorAll<HTMLElement>(".panel-section:not(.dnd-stack), .dnd-block")
+    .forEach((container) => {
+      const directLabel = Array.from(container.children).find((c) =>
+        c.classList.contains("section-label"),
+      ) as HTMLElement | undefined;
+      const headerRow = Array.from(container.children).find((c) =>
+        c.classList.contains("section-header-row"),
+      ) as HTMLElement | undefined;
+      const labelEl =
+        directLabel ||
+        (headerRow?.querySelector(".section-label") as HTMLElement | null) ||
+        null;
+      if (!labelEl) return;
+
+      const key =
+        container.dataset.dndId ||
+        labelEl.getAttribute("data-i18n") ||
+        "";
+      labelEl.classList.add("is-collapsible");
+      labelEl.setAttribute("role", "button");
+      labelEl.tabIndex = 0;
+
+      if (key && saved.has(key)) {
+        container.classList.add("section-collapsed");
+      }
+
+      const toggle = () => {
+        const collapsed = container.classList.toggle("section-collapsed");
+        if (key) {
+          if (collapsed) saved.add(key);
+          else saved.delete(key);
+          persist();
+        }
+      };
+
+      labelEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggle();
+      });
+      labelEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggle();
+        }
+      });
+    });
 }
 
 function animateBlurValue(el: HTMLElement | null, nextText: string): void {
@@ -2792,6 +3006,8 @@ function initViewerToolsUI(): void {
       activeZonesState = enriched;
       if (currentTelemetryData) {
         currentTelemetryData.zones = enriched;
+        paintTelemetryPanels(currentTelemetryData);
+        initTelemetryCharts(currentTelemetryData);
       }
       renderZonesList(activeZonesState);
     }
@@ -3788,6 +4004,16 @@ function attachEventListeners(): void {
     }
   });
 
+  getEl<HTMLDivElement>("vram-telemetry-item").addEventListener("click", () => {
+    setVramHudVisible(!vramHudVisible);
+  });
+  getEl<HTMLButtonElement>("btn-vram-hud-close").addEventListener("click", () => {
+    setVramHudVisible(false);
+  });
+  getEl<HTMLButtonElement>("btn-vram-evict").addEventListener("click", () => {
+    void triggerManualVramEvict();
+  });
+
   getEl<HTMLButtonElement>("btn-rot-x").addEventListener("click", () => {
     rotateDiagnostics90("x");
     rotX = (rotX + 90) % 360;
@@ -4051,6 +4277,8 @@ function initPanelDragDrop(): void {
 function initFloatingOverlays(): void {
   const navHud = document.getElementById("nav-hud");
   if (navHud) initFloatingPanel(navHud, "nav-hud");
+  const vramHud = document.getElementById("vram-hud");
+  if (vramHud) initFloatingPanel(vramHud, "vram-hud");
   if (BOQ_UI_ENABLED) {
     const boqHud = document.getElementById("boq-hud");
     if (boqHud) initFloatingPanel(boqHud, "boq-hud");
@@ -4880,9 +5108,9 @@ async function runAdvice(
     }
 
     if (imageBase64) {
-      debugHtml = `<img src="${imageBase64}" style="width:100px; border:2px solid lime; display:block; margin-bottom:10px;" />`;
-    } else if (!debugHtml) {
-      debugHtml = `<div style="color:red; font-size:10px;">[Debug] Image capture failed silently.</div>`;
+      debugHtml = `<img src="${imageBase64}" style="width:116px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-panel); box-shadow:0 2px 8px rgba(0,0,0,0.10); display:block; margin-bottom:10px;" alt="Viewport preview" />`;
+    } else {
+      debugHtml = "";
     }
 
     aiOutput.innerHTML =
@@ -5016,6 +5244,9 @@ function normalizeStatsEvent(event: unknown): SysStats | null {
     const record = parsed as Record<string, unknown>;
     const gpu = Number(record.gpu ?? record.GPU);
     const vram = Number(record.vram ?? record.VRAM);
+    const vramUsedRaw = Number(record.vram_used_mb ?? record.VRAMUsedMB);
+    const vramTotalRaw = Number(record.vram_total_mb ?? record.VRAMTotalMB);
+    const phaseRaw = record.phase ?? record.Phase;
     const time = String(record.time ?? record.Time ?? "");
     const availableRaw = record.available ?? record.Available;
     const available =
@@ -5024,11 +5255,208 @@ function normalizeStatsEvent(event: unknown): SysStats | null {
     const message = typeof messageValue === "string" ? messageValue : undefined;
 
     if (Number.isFinite(gpu) && Number.isFinite(vram)) {
-      return { time, gpu, vram, available, message };
+      return {
+        time,
+        gpu,
+        vram,
+        vram_used_mb: Number.isFinite(vramUsedRaw) ? vramUsedRaw : undefined,
+        vram_total_mb: Number.isFinite(vramTotalRaw) ? vramTotalRaw : undefined,
+        phase: typeof phaseRaw === "string" ? phaseRaw : undefined,
+        available,
+        message,
+      };
     }
   }
 
   return null;
+}
+
+type LiveVramPoint = {
+  label: string;
+  usedMB: number;
+  totalMB: number;
+  phase: string;
+};
+
+let vramHudVisible = false;
+const liveVramHistory: LiveVramPoint[] = [];
+let liveVramPeakMB = 0;
+let liveVramChart: Chart | null = null;
+let lastVramGovernorOutcome: { freedMB: number; models: string[] } | null = null;
+
+function formatVramPhaseLabel(phase?: string): string {
+  switch (phase) {
+    case "llm_evict":
+      return IntLayer.t.vramPhaseEvict;
+    case "s3_upload":
+      return IntLayer.t.vramPhaseUpload;
+    case "usd_unpack":
+      return IntLayer.t.vramPhaseUsd;
+    case "ntc_cuda":
+      return IntLayer.t.vramPhaseNtc;
+    case "glb_2dgs":
+    case "attestation":
+      return IntLayer.t.vramPhaseGlb;
+    default:
+      return IntLayer.t.vramPhaseIdle;
+  }
+}
+
+let vramStatusHideTimer = 0;
+
+function renderVramGovernorStatus(autoHide = false): void {
+  const el = document.getElementById("vram-evict-status") as HTMLDivElement | null;
+  if (!el || !lastVramGovernorOutcome) return;
+  el.hidden = false;
+  if (!lastVramGovernorOutcome.models.length) {
+    el.style.color = "var(--text-muted)";
+    el.textContent = IntLayer.t.vramEvictIdle;
+  } else {
+    el.style.color = "var(--accent-teal)";
+    el.textContent = IntLayer.t.vramEvictFreed
+      .replace("{mb}", String(Math.round(lastVramGovernorOutcome.freedMB)))
+      .replace("{models}", lastVramGovernorOutcome.models.join(", "));
+  }
+  if (autoHide) {
+    window.clearTimeout(vramStatusHideTimer);
+    vramStatusHideTimer = window.setTimeout(() => {
+      el.hidden = true;
+    }, 4200);
+  }
+}
+
+function setVramHudVisible(next: boolean): void {
+  vramHudVisible = next;
+  const hud = document.getElementById("vram-hud") as HTMLDivElement | null;
+  const item = document.getElementById("vram-telemetry-item");
+  if (hud) hud.hidden = !next;
+  item?.classList.toggle("active", next);
+  if (next) {
+    syncLiveVramHud();
+  }
+}
+
+function syncLiveVramHud(): void {
+  if (!vramHudVisible) return;
+  const latest = liveVramHistory[liveVramHistory.length - 1];
+  const mbEl = document.getElementById("vram-live-mb");
+  const peakEl = document.getElementById("vram-live-peak");
+  const phaseEl = document.getElementById("vram-live-phase");
+  if (latest) {
+    if (mbEl) {
+      mbEl.textContent = `${(latest.usedMB / 1024).toFixed(2)} / ${(latest.totalMB / 1024).toFixed(1)} GB`;
+    }
+    if (peakEl) {
+      peakEl.textContent = `Peak ${(liveVramPeakMB / 1024).toFixed(2)}G`;
+    }
+    if (phaseEl) {
+      phaseEl.textContent = formatVramPhaseLabel(latest.phase);
+    }
+  }
+  const canvas = document.getElementById("vramLiveChart") as HTMLCanvasElement | null;
+  if (!canvas) return;
+
+  const labels = liveVramHistory.map((p) => p.label);
+  const values = liveVramHistory.map((p) => Math.round(p.usedMB));
+  const maxY = latest && latest.totalMB > 0 ? Math.round(latest.totalMB) : undefined;
+
+  if (!liveVramChart || Chart.getChart(canvas) !== liveVramChart) {
+    Chart.getChart(canvas)?.destroy();
+    liveVramChart = new Chart(canvas, {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          {
+            label: "VRAM",
+            data: values,
+            borderColor: "#008ca8",
+            backgroundColor: "rgba(0, 140, 168, 0.11)",
+            fill: true,
+            tension: 0.3,
+            borderWidth: 1.75,
+            pointRadius: 0,
+            pointHoverRadius: 3.5,
+            pointHoverBackgroundColor: "#008ca8",
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const pt = liveVramHistory[ctx.dataIndex];
+                const ph = pt ? formatVramPhaseLabel(pt.phase) : "";
+                return ` ${ctx.raw} MB${ph ? ` · ${ph}` : ""}`;
+              },
+            },
+          },
+        },
+        scales: {
+          x: {
+            display: false,
+          },
+          y: {
+            min: 0,
+            max: maxY,
+            ticks: {
+              color: "#64748b",
+              maxTicksLimit: 3,
+              font: { family: "'JetBrains Mono', monospace", size: 9 },
+              callback: (val) => `${(Number(val) / 1024).toFixed(0)}G`,
+            },
+            grid: { color: "rgba(148, 163, 184, 0.14)" },
+            border: { display: false },
+          },
+        },
+      },
+    });
+  } else {
+    liveVramChart.data.labels = labels;
+    liveVramChart.data.datasets[0].data = values;
+    if (maxY && liveVramChart.options.scales?.y) {
+      liveVramChart.options.scales.y.max = maxY;
+    }
+    liveVramChart.update("none");
+  }
+}
+
+async function triggerManualVramEvict(): Promise<void> {
+  const btn = document.getElementById("btn-vram-evict") as HTMLButtonElement | null;
+  const statusEl = document.getElementById("vram-evict-status") as HTMLDivElement | null;
+  if (!btn) return;
+  btn.disabled = true;
+  if (statusEl) {
+    statusEl.hidden = false;
+    statusEl.style.color = "var(--text-muted)";
+    statusEl.textContent = "…";
+  }
+  try {
+    const raw = await EvictIdleOllamaVRAM();
+    const parsed = safeJsonParse<{
+      freed_mb?: number;
+      evicted_models?: string[];
+    }>(raw);
+    lastVramGovernorOutcome = {
+      freedMB: Number(parsed?.freed_mb) || 0,
+      models: Array.isArray(parsed?.evicted_models) ? parsed!.evicted_models! : [],
+    };
+    renderVramGovernorStatus(true);
+  } catch (e) {
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.style.color = "#ef4444";
+      statusEl.textContent = String(e);
+    }
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function updateSystemStats(stats: SysStats): void {
@@ -5047,12 +5475,32 @@ function updateSystemStats(stats: SysStats): void {
     return;
   }
 
+  const usedMB = Number(stats.vram_used_mb) || 0;
+  const totalMB = Number(stats.vram_total_mb) || 0;
   const gpuStr = `${gpu.toFixed(1)}%`;
-  const vramStr = `${vram.toFixed(1)}%`;
+  const vramStr =
+    totalMB > 0
+      ? `${vram.toFixed(1)}% (${(usedMB / 1024).toFixed(1)}G)`
+      : `${vram.toFixed(1)}%`;
   if (gpuText.textContent !== gpuStr) gpuText.textContent = gpuStr;
   if (vramText.textContent !== vramStr) vramText.textContent = vramStr;
   gpuBar.style.transform = `scaleX(${(gpu / 100).toFixed(3)})`;
   vramBar.style.transform = `scaleX(${(vram / 100).toFixed(3)})`;
+
+  if (totalMB > 0) {
+    if (usedMB > liveVramPeakMB) liveVramPeakMB = usedMB;
+    const stamp = stats.time || new Date().toLocaleTimeString([], { hour12: false });
+    liveVramHistory.push({
+      label: stamp,
+      usedMB,
+      totalMB,
+      phase: stats.phase || "idle",
+    });
+    if (liveVramHistory.length > 72) {
+      liveVramHistory.splice(0, liveVramHistory.length - 72);
+    }
+    syncLiveVramHud();
+  }
 }
 
 function parseTelemetry(raw: string): PipelineTelemetry {
@@ -6503,6 +6951,8 @@ function setLanguage(lang: Language): void {
   renderPinList(getPinNotes());
   renderAutoPinStatus();
   renderPlanExportStatus();
+  renderVramGovernorStatus();
+  syncLiveVramHud();
   refreshLayout2DOverlay();
   renderZonesList(
     activeZonesState.length
@@ -6617,7 +7067,7 @@ function applyTheme(theme: string): void {
   document.body.dataset.theme = theme;
   localStorage.setItem("nequ3d.theme", theme);
   getEl<HTMLButtonElement>("theme-toggle").innerHTML =
-    theme === "light" ? Icons.sun : Icons.moon;
+    theme === "light" ? Icons.orbLight : Icons.orbDark;
 }
 
 function updateBppLabel(): void {
@@ -6710,6 +7160,18 @@ function renderTelemetryResultsHTML(data: any): string {
         <span class="metric-value">${wallsFromZones.toFixed(1)} m²</span>
       </div>
     `;
+  }
+  if (boundsCheck) {
+    const spanW = boundsCheck.maxX - boundsCheck.minX;
+    const spanD = boundsCheck.maxZ - boundsCheck.minZ;
+    if (spanW >= 0.2 && spanD >= 0.2) {
+      html += `
+        <div class="metric-card">
+          <span class="metric-title">${t("Footprint", "Obrys")}</span>
+          <span class="metric-value">${spanW.toFixed(1)}×${spanD.toFixed(1)} m</span>
+        </div>
+      `;
+    }
   }
   if (data.status !== undefined) {
     const rawStatus = String(data.status).toLowerCase();
@@ -6839,6 +7301,37 @@ function renderTelemetryResultsHTML(data: any): string {
             <span class="q-lbl">${IntLayer.t.metricSsim}</span>
             <span id="ntc-ssim-val" class="q-val" style="color:${ssimColor};" title="Structural Similarity Index">${ssimNum !== null ? ssimNum.toFixed(3) : "…"}</span>
           </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const vramProf = data.vram_profile as
+    | {
+        total_mb?: number;
+        freed_by_governor_mb?: number;
+        evicted_models?: string[];
+        ntc_peak_mb?: number;
+        ntc_delta_mb?: number;
+        samples?: Array<{ t_ms: number; used_mb: number; phase?: string }>;
+      }
+    | undefined;
+  if (vramProf && Array.isArray(vramProf.samples) && vramProf.samples.length >= 2) {
+    const freed = Number(vramProf.freed_by_governor_mb) || 0;
+    const ntcPeak = Number(vramProf.ntc_peak_mb) || 0;
+    const govNote =
+      freed > 0
+        ? `<div style="font-family:var(--font-mono);font-size:0.66rem;color:var(--accent-teal);margin-bottom:6px;">Governor: -${Math.round(freed)} MB (${escapeHtml((vramProf.evicted_models || []).join(", "))})</div>`
+        : "";
+    techHtml += `
+      <div class="chart-container" style="margin-top:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted);text-transform:uppercase;font-weight:700;">${escapeHtml(IntLayer.t.vramRunChartTitle)}</span>
+          <span style="font-family:var(--font-mono);font-size:0.76rem;color:var(--accent-warm);font-weight:700;">Peak ${Math.round(ntcPeak)} MB</span>
+        </div>
+        ${govNote}
+        <div class="chart-canvas-wrapper" style="height:118px;">
+          <canvas id="vramTimelineChart"></canvas>
         </div>
       </div>
     `;
@@ -7564,6 +8057,72 @@ function initTelemetryCharts(data: any): void {
         }
       });
     });
+  const runCanvas = document.getElementById("vramTimelineChart") as HTMLCanvasElement | null;
+  const vramProf = data?.vram_profile as
+    | {
+        total_mb?: number;
+        samples?: Array<{ t_ms: number; used_mb: number; phase?: string }>;
+      }
+    | undefined;
+  if (runCanvas && vramProf && Array.isArray(vramProf.samples) && vramProf.samples.length >= 2) {
+    Chart.getChart(runCanvas)?.destroy();
+    const samples = vramProf.samples;
+    new Chart(runCanvas, {
+      type: "line",
+      data: {
+        labels: samples.map((s) => `${(Number(s.t_ms) / 1000).toFixed(1)}s`),
+        datasets: [
+          {
+            label: "VRAM (MB)",
+            data: samples.map((s) => Math.round(Number(s.used_mb) || 0)),
+            borderColor: "#008ca8",
+            backgroundColor: "rgba(0, 140, 168, 0.11)",
+            fill: true,
+            tension: 0.3,
+            borderWidth: 1.75,
+            pointRadius: 0,
+            pointHoverRadius: 3.5,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const ph = formatVramPhaseLabel(samples[ctx.dataIndex]?.phase);
+                return ` ${ctx.raw} MB · ${ph}`;
+              },
+            },
+          },
+        },
+        scales: {
+          x: {
+            ticks: {
+              color: "#64748b",
+              maxTicksLimit: 5,
+              font: { family: "'JetBrains Mono', monospace", size: 9 },
+            },
+            grid: { display: false },
+          },
+          y: {
+            min: 0,
+            max: vramProf.total_mb ? Math.round(vramProf.total_mb) : undefined,
+            ticks: {
+              color: "#94a3b8",
+              maxTicksLimit: 4,
+              font: { family: "'JetBrains Mono', monospace", size: 9 },
+            },
+            grid: { color: "rgba(148, 163, 184, 0.14)" },
+          },
+        },
+      },
+    });
+  }
+
   if (
     !data ||
     !data.ntc_compressed_files ||

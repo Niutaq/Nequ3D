@@ -69,6 +69,14 @@ keda:
     consumer: "nequ3d-core-workers"
     lagThreshold: "2"
 
+# SRE Service Level Objectives (Google SRE Multi-Window Burn-Rate + NTC Quality Guardrail)
+slo:
+  enabled: true
+  availabilityTarget: 0.99
+  fastBurnFactor: 14.4
+  latencyP95TargetSeconds: 60
+  minPsnrDb: 26
+
 nodeSelector: {}
 
 tolerations: []

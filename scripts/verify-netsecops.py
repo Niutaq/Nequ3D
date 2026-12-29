@@ -189,12 +189,15 @@ def render_helm_chart_or_values() -> tuple[list[dict[str, Any]], str]:
     vals_path = ROOT / "helm" / "nequ3d-core" / "values.yaml"
     dep_tpl = (ROOT / "helm" / "nequ3d-core" / "templates" / "deployment.yaml").read_text(encoding="utf-8")
     keda_tpl = (ROOT / "helm" / "nequ3d-core" / "templates" / "keda-scaledobject.yaml").read_text(encoding="utf-8")
+    slo_tpl = (ROOT / "helm" / "nequ3d-core" / "templates" / "prometheusrule.yaml").read_text(encoding="utf-8")
     vals = _load_yaml_docs(vals_path.read_text(encoding="utf-8"))[0]
 
     if "if not .Values.keda.enabled" not in dep_tpl:
         raise RuntimeError("deployment.yaml missing KEDA replicas guard")
     if "kind: ScaledObject" not in keda_tpl:
         raise RuntimeError("keda-scaledobject.yaml missing ScaledObject kind")
+    if "kind: PrometheusRule" not in slo_tpl or "Nequ3DSLOFastErrorBudgetBurn" not in slo_tpl:
+        raise RuntimeError("prometheusrule.yaml missing Multi-Window Burn-Rate SLO alert")
 
     img = vals.get("image") or {}
     synth_deployment = {
@@ -334,6 +337,26 @@ def verify_k8s_and_policies() -> tuple[int, list[str]]:
                     )
                 )
 
+    # Verify GitOps App-of-Apps bootstrap, AppProject boundary, and branch drift guard
+    bootstrap_path = ROOT / "gitops" / "bootstrap.yaml"
+    if not bootstrap_path.is_file():
+        errors.append("gitops/bootstrap.yaml: missing App-of-Apps root manifest")
+    else:
+        b_docs = _load_yaml_docs(bootstrap_path.read_text(encoding="utf-8"))
+        b_kinds = {d.get("kind") for d in b_docs}
+        if not {"AppProject", "Application"}.issubset(b_kinds):
+            errors.append(f"gitops/bootstrap.yaml: expected AppProject + Application, got {b_kinds}")
+
+    core_app_txt = (ROOT / "gitops" / "apps" / "nequ3d-core.yaml").read_text(encoding="utf-8")
+    if "feature/" in core_app_txt:
+        errors.append("gitops/apps/nequ3d-core.yaml: stale feature/* targetRevision drift detected")
+    if "sync-wave" not in core_app_txt:
+        errors.append("gitops/apps/nequ3d-core.yaml: missing ArgoCD sync-wave annotation")
+
+    slo_tpl_txt = (ROOT / "helm" / "nequ3d-core" / "templates" / "prometheusrule.yaml").read_text(encoding="utf-8")
+    if "Nequ3DSLOFastErrorBudgetBurn" not in slo_tpl_txt or "histogram_quantile" not in slo_tpl_txt:
+        errors.append("prometheusrule.yaml: missing SRE multi-window burn-rate or p95 latency rules")
+
     return checked_workloads, errors
 
 
@@ -440,6 +463,8 @@ def main() -> int:
     print(f"  Workloads verified against Kyverno : {workloads}")
     print("  Tetragon eBPF TracingPolicy        : OK (sys_execve + security_file_open)")
     print("  KEDA ScaledObject (Prom + NATS)    : OK")
+    print("  ArgoCD App-of-Apps + Sync Waves    : OK (nequ3d-platform)")
+    print("  SRE Multi-Window Burn-Rate SLOs    : OK (PrometheusRule)")
     print(f"  CycloneDX 1.5 SBOM generated       : {sbom_out} ({comp_count} components)")
 
     if errors:
